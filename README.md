@@ -1,3 +1,50 @@
+# EasyEDA Loader+
+
+A fork of [EasyEDA Loader](https://github.com/expired6978/EasyEDALoader) for Altium Designer that
+installs **alongside** the original (its own menu entry, its own libraries in
+`Documents\AltiumEEPlus`) and adds:
+
+* **Resistor & capacitor parametric search** – filter chip resistors / MLCCs by value, package,
+  tolerance, voltage or power, dielectric or TCR, stock and Basic/Extended, like
+  jlcpcb.com/parts, then add the chosen part straight from the results.
+* **Readable library names** – Design Item IDs like `CAP_100nF_10%_50V_X7R_0402`,
+  `RES_10k_1%_62.5mW_100ppm_0402`, `SCHOTTKY_40V_3A_SS34_SMA`, `MOSFET_AO3400A`, so the library
+  sorts by part type and you can read the spec at a glance.
+* **Comment = value** – placed resistors/capacitors/inductors show `10k`, `100nF`; diodes show
+  their voltage; everything else shows the MPN. The description is the MPN followed by the full
+  LCSC description, and `Manufacturer`, `Manufacturer Part Number`, `LCSC Part #` and
+  `JLCPCB Part Class` parameters are added for BOMs.
+* **Symbol templates** – the library contains `_TEMPLATE_RES`, `_TEMPLATE_CAP`, `_TEMPLATE_CAP_POL`,
+  `_TEMPLATE_IND`, `_TEMPLATE_FB`, `_TEMPLATE_DIODE`, `_TEMPLATE_SCHOTTKY`, `_TEMPLATE_ZENER`,
+  `_TEMPLATE_TVS` and `_TEMPLATE_LED`. Edit them once (keep the pin *names*: `1`/`2`, `A`/`K`,
+  `+`/`-`) and every new part of that kind uses your symbol. **EasyEDA Loader+: Apply Symbol
+  Templates** (SCH Library > Tools) updates parts that were imported earlier. Pin polarity is
+  mapped from the EasyEDA symbol; if it cannot be worked out safely the EasyEDA symbol is used.
+* **3D models centred on the footprint** – models are positioned by the centre of their outline,
+  fixing models that landed up and to the right.
+* **Place like the SCH Library panel** – the added part follows the cursor in the schematic.
+* **No duplicates** – parts already in the library (same LCSC number) are reused.
+* **One-file installer** – `EasyEDA-Loader-Plus-Setup.exe` detects Altium, installs or
+  uninstalls with one click; no PowerShell.
+
+Settings live in `Documents\AltiumEEPlus\settings.json` (library folder and file names,
+templates on/off).
+
+## Install
+
+Run `EasyEDA-Loader-Plus-Setup.exe`, click **Install**, restart Altium. The installer is not
+code-signed, so Windows SmartScreen may show "Windows protected your PC" for a downloaded copy;
+choose **More info → Run anyway**.
+
+## Build
+
+Requires the .NET 8 SDK and Altium Designer: run `.\Build.ps1`, which writes
+`dist\EasyEDA-Loader-Plus-Setup.exe`.
+
+---
+
+*Original README below.*
+
 # Motivations / Inspirations
 
 Sourcing parts from JLCPCB can be a bit of a pain when you don't have the footprint, the symbol, or the model. 

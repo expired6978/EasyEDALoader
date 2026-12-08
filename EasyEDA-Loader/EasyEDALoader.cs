@@ -1,207 +1,145 @@
-﻿using DXP;
-using PCB;
-using SCH;
 using System;
-using System.IO;
+using System.Diagnostics;
+using System.Linq;
 using System.Runtime.InteropServices;
-using System.Threading;
-using System.Threading.Tasks;
+using System.Text;
 using System.Windows.Forms;
+using System.Windows.Interop;
+using DXP;
+using SCH;
 
-namespace EasyEDA_Loader
-{
-    [ClassInterface(ClassInterfaceType.AutoDispatch)]
-    public class EasyEDALoaderModule : ServerModule
-    {
-        private bool noGUIMode;
+namespace EasyEDA_Loader {
+  /// <summary>The Altium server module: registers the commands and runs them.</summary>
+  [ClassInterface(ClassInterfaceType.AutoDispatch)]
+  public class EasyEDALoaderModule : ServerModule {
+    private readonly bool _noGuiMode;
 
-        public EasyEDALoaderModule(IClient argClient)
-          : base(argClient, "EasyEDA-Loader")
-        {
-            noGUIMode = argClient.ProductInfo().SupportsUIFeature("NoGUI", false);
-        }
-
-        protected override IServerDocument NewDocumentInstance(string argKind, string argFileName) => (IServerDocument)null;
-
-        protected override void InitializeCommands() => RegisterCommand("EasyEDARun", new CommandProc(Run));
-
-        private void RegisterCommand(string argCommandId, CommandProc commandProc) => ((DXP.CommandLauncher)CommandLauncher).RegisterCommand(argCommandId, (CommandProc)((IServerDocumentView view, ref string parameters) =>
-        {
-            try
-            {
-                commandProc(view, ref parameters);
-            }
-            catch (Exception ex)
-            {
-                if (noGUIMode)
-                {
-                    throw;
-                }
-                else
-                {
-                    int num = (int)MessageBox.Show(ex.Message, "EasyEDA Loader Error", MessageBoxButtons.OK, MessageBoxIcon.Hand);
-                }
-            }
-        }));
-
-        private static void PlaceComponent(string schLibraryPath, string partName)
-        {
-            var currentSheet = AltiumApi.GlobalVars.SCHServer.GetCurrentSchDocument();
-            if (currentSheet == null)
-                throw new InvalidOperationException("Must be in a schematic document before placing a component.");
-
-            var newComponent = AltiumApi.GlobalVars.SCHServer.LoadComponentFromLibrary(partName, schLibraryPath);
-            currentSheet.AddSchObject(newComponent);
-            newComponent.MoveToXY(0, 0);
-            newComponent.SetState_Orientation(TRotationBy90.eRotate0);
-            currentSheet.GraphicallyInvalidate();
-        }
-
-        private void Run(
-          IServerDocumentView argContext,
-          ref string argParameters)
-        {
-            Dialog dialog = new Dialog();
-            DialogResult result = dialog.ShowDialog();
-            if (result != DialogResult.OK || dialog.SelectedComponents.Count == 0)
-                return;
-
-            var currentDoc = AltiumApi.GlobalVars.Client.GetCurrentView().GetOwnerDocument();
-            if (currentDoc == null)
-            {
-                MessageBox.Show("Must be in a schematic document before running", "EasyEDA Loader Error", MessageBoxButtons.OK, MessageBoxIcon.Hand);
-                return;
-            }
-
-            var ctx = new CancellationTokenSource();
-            var api = new EasyedaApi();
-            ImportLog.Reset();
-
-            string documentsPath = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-            string libraryPath = Path.Combine(documentsPath, "AltiumEE");
-            Directory.CreateDirectory(libraryPath);
-            string pcbLibraryPath = Path.Combine(libraryPath, "EasyEDA.pcblib");
-            string schLibraryPath = Path.Combine(libraryPath, "EasyEDA.schlib");
-
-            var pcbDocument = AltiumApi.GlobalVars.Client.OpenDocument("PcbLib", pcbLibraryPath);
-            AltiumApi.GlobalVars.Client.ShowDocument(pcbDocument);
-            var pcbLib = AltiumApi.GlobalVars.PCBServer.GetCurrentPCBLibrary();
-
-            var schDocument = AltiumApi.GlobalVars.Client.OpenDocument("SchLib", schLibraryPath);
-            AltiumApi.GlobalVars.Client.ShowDocument(schDocument);
-            var schLib = EESCH.GetCurrentSchLibrary();
-
-            // Process each selected component
-            foreach (var selection in dialog.SelectedComponents)
-            {
-                try
-                {
-                    var root = selection.Root;
-                    var owner_id = root.Component.Owner.Uuid;
-                    var ee_footprint = root.Component.PackageDetail.Footprint;
-                    var ee_symbol = root.Component.Symbol;
-                    string package = ee_footprint.Head.Parameters.Package;
-                    EeFootprint3dModel model = selection.Include3dModel ? ee_footprint.GetModel() : null;
-
-                    // Prefetch model if we can
-                    Task<byte[]> modelTask = model != null ? Task.Run(() => api.LoadModelAsync(model.Uuid, ctx.Token)) : null;
-                    Task<byte[]> rawModelTask = model != null ? Task.Run(() => api.LoadRawModelAsync(model.Uuid, ctx.Token)) : null;
-
-                    // Get product info (use cached from search if available)
-                    EasyedaApi.ProductInfo productInfo = selection.PartInfo.Info;
-
-                    // Create PCB footprint if requested
-                    if (selection.IncludeFootprint)
-                    {
-                        AltiumApi.GlobalVars.Client.ShowDocument(pcbDocument);
-                        var libComp = pcbLib.GetComponentByName(package);
-                        bool createdFootprint = false;
-                        if (libComp == null)
-                        {
-                            libComp = EEPCB.CreateFootprintInLib(package, root.Component.PackageDetail.Title);
-                            createdFootprint = libComp != null;
-                        }
-
-                        if (createdFootprint)
-                        {
-                            AltiumApi.GlobalVars.PCBServer.PreProcess();
-                            var footprintContext = new EeFootprintContext
-                            {
-                                Box = ee_footprint.BoundingBox,
-                                Layers = ee_footprint.Layers,
-                                CancelToken = ctx.Token,
-                                Exception = (Exception ex) =>
-                                {
-                                    ImportLog.Error($"footprint '{package}'", ex);
-                                    return true;
-                                },
-                                ModelTask = modelTask,
-                                RawModelTask = rawModelTask,
-                            };
-                            ee_footprint.AddToComponent(libComp, footprintContext);
-                            AltiumApi.GlobalVars.PCBServer.PostProcess();
-                            pcbDocument.DoFileSave("PcbLib");
-                        }
-                    }
-
-                    // Create schematic symbol
-                    string partName = ee_symbol.Head.Parameters.Name;
-                    string description = productInfo?.Description ?? partName;
-
-                    var existingComponent = schLib.GetState_SchComponentByLibRef(partName);
-                    if (existingComponent == null)
-                    {
-                        var component = EESCH.CreateComponent(partName, description, ee_symbol.Head.Parameters.Pre);
-                        if (schLib != null && component != null)
-                        {
-                            AltiumApi.GlobalVars.PCBServer.PreProcess();
-                            SymbolDrawing.CreateComponent(schLib, component, pcbLibraryPath, package, ee_symbol);
-
-                            if (productInfo?.Parameters != null)
-                            {
-                                foreach (var kvp in productInfo.Parameters)
-                                {
-                                    EESCH.AddParameter(component, kvp.Key, kvp.Value);
-                                }
-                            }
-
-                            AltiumApi.GlobalVars.PCBServer.PostProcess();
-                            schLib.SetState_Current_SchComponent(component);
-                            schLib.GraphicallyInvalidate();
-                            schDocument.DoFileSave("SchLib");
-                        }
-                    }
-
-                    // Place component in schematic if requested (only the last one)
-                    if (dialog.PlaceInSchematic && selection == dialog.SelectedComponents[dialog.SelectedComponents.Count - 1])
-                    {
-                        // Return to the original document before placing
-                        AltiumApi.GlobalVars.Client.ShowDocument(currentDoc);
-                        PlaceComponent(schLibraryPath, partName);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    MessageBox.Show($"Failed to process component {selection.PartInfo.Name}: {ex.Message}", "EasyEDA Loader Error", MessageBoxButtons.OK, MessageBoxIcon.Hand);
-                }
-            }
-
-            // Return to the original document we started in
-            AltiumApi.GlobalVars.Client.ShowDocument(currentDoc);
-
-            if (ImportLog.ErrorCount > 0)
-            {
-                MessageBox.Show(
-                    $"{ImportLog.ErrorCount} primitive(s) failed to import. Details were written to:\n{ImportLog.LogPath}",
-                    "EasyEDA Loader", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
-
-            // Close the library documents if requested
-            if (dialog.CloseDocuments)
-            {
-                AltiumApi.GlobalVars.Client.CloseDocument(pcbDocument);
-                AltiumApi.GlobalVars.Client.CloseDocument(schDocument);
-            }
-        }
+    public EasyEDALoaderModule(IClient client) : base(client, PluginInfo.ServerName) {
+      _noGuiMode = client.ProductInfo().SupportsUIFeature("NoGUI", false);
     }
+
+    protected override IServerDocument NewDocumentInstance(string kind, string fileName) => null;
+
+    protected override void InitializeCommands() {
+      RegisterCommand(PluginInfo.RunCommand, Run);
+      RegisterCommand(PluginInfo.ApplyTemplatesCommand, ApplyTemplates);
+    }
+
+    private void RegisterCommand(string commandId, CommandProc command) {
+      ((DXP.CommandLauncher)CommandLauncher).RegisterCommand(commandId,
+          (IServerDocumentView view, ref string parameters) => {
+            try {
+              command(view, ref parameters);
+            } catch (Exception ex) {
+              ImportLog.Error($"Command {commandId}", ex);
+              if (_noGuiMode) {
+                throw;
+              }
+              ShowMessage(ex.Message, MessageBoxIcon.Error);
+            }
+          });
+    }
+
+    private void Run(IServerDocumentView context, ref string parameters) {
+      var client = AltiumApi.GlobalVars.Client;
+      var startView = client.GetCurrentView();
+      var startDocument = startView?.GetOwnerDocument();
+
+      var window = new LoaderWindow();
+      new WindowInteropHelper(window) { Owner = Process.GetCurrentProcess().MainWindowHandle };
+      if (window.ShowDialog() != true || window.SelectedComponents.Count == 0) {
+        return;
+      }
+
+      var settings = Settings.Current;
+      var summary = new ComponentImporter(settings).Import(window.SelectedComponents);
+
+      if (window.CloseDocuments) {
+        // Closing happens before placement so the schematic is the active document.
+        CloseLibraries(settings);
+      }
+      if (startDocument != null) {
+        client.ShowDocument(startDocument);
+      }
+      if (window.PlaceInSchematic && summary.LastLibReference != null &&
+          AltiumApi.GlobalVars.SCHServer.GetCurrentSchDocument() is ISch_Document sheet &&
+          sheet.GetState_ObjectId() == TObjectId.eSheet) {
+        PlaceComponent(settings.SchLibPath, summary.LastLibReference);
+      }
+
+      ReportProblems(summary);
+    }
+
+    private void ApplyTemplates(IServerDocumentView context, ref string parameters) {
+      int updated = new ComponentImporter(Settings.Current).ReapplyTemplates();
+      ShowMessage(updated == 0
+          ? "No parts use a symbol template yet. Edit the _TEMPLATE_ symbols in the library, then " +
+            "parts you import afterwards will use them."
+          : $"Updated {updated} part{(updated == 1 ? "" : "s")} from the _TEMPLATE_ symbols.",
+          MessageBoxIcon.Information);
+    }
+
+    /// <summary>
+    /// Starts Altium's own Place Part command, so the part follows the cursor exactly as when it
+    /// is placed from the SCH Library panel. Falls back to dropping it at the sheet origin.
+    /// </summary>
+    private static void PlaceComponent(string libraryPath, string libReference) {
+      try {
+        DXP.Utils.RunCommand("SCH:PlacePart", $"LibReference={libReference}|Library={libraryPath}");
+        return;
+      } catch (Exception ex) {
+        Log.Debug($"SCH:PlacePart failed, placing at origin: {ex.Message}");
+      }
+      var sheet = AltiumApi.GlobalVars.SCHServer.GetCurrentSchDocument();
+      var component = AltiumApi.GlobalVars.SCHServer.LoadComponentFromLibrary(libReference, libraryPath);
+      if (sheet == null || component == null) {
+        return;
+      }
+      sheet.AddSchObject(component);
+      component.MoveToXY(0, 0);
+      component.SetState_Orientation(TRotationBy90.eRotate0);
+      sheet.GraphicallyInvalidate();
+    }
+
+    private static void CloseLibraries(Settings settings) {
+      var client = AltiumApi.GlobalVars.Client;
+      foreach (var (kind, path) in new[] { ("PcbLib", settings.PcbLibPath), ("SchLib", settings.SchLibPath) }) {
+        var document = client.OpenDocument(kind, path);
+        if (document != null) {
+          client.CloseDocument(document);
+        }
+      }
+    }
+
+    private static void ReportProblems(ImportSummary summary) {
+      var text = new StringBuilder();
+      if (summary.Failed.Count > 0) {
+        text.AppendLine("These parts could not be added:");
+        summary.Failed.ForEach(f => text.AppendLine("  • " + f));
+        text.AppendLine();
+      }
+      if (summary.AlreadyInLibrary.Count > 0) {
+        text.AppendLine("Already in the library (not added again):");
+        summary.AlreadyInLibrary.ForEach(f => text.AppendLine("  • " + f));
+        text.AppendLine();
+      }
+      if (summary.TemplateSkipped.Count > 0) {
+        text.AppendLine("Used the EasyEDA symbol instead of your template (pin polarity could not be " +
+                        "worked out safely): " + string.Join(", ", summary.TemplateSkipped));
+        text.AppendLine();
+      }
+      if (ImportLog.ErrorCount > 0) {
+        text.AppendLine($"{ImportLog.ErrorCount} footprint/3D primitive(s) failed to import. Details: " +
+                        ImportLog.LogPath);
+      }
+      if (text.Length > 0) {
+        ShowMessage(text.ToString().TrimEnd(),
+                    summary.Failed.Count > 0 || ImportLog.ErrorCount > 0 ? MessageBoxIcon.Warning
+                                                                        : MessageBoxIcon.Information);
+      }
+    }
+
+    private static void ShowMessage(string text, MessageBoxIcon icon) =>
+        MessageBox.Show(text, PluginInfo.DisplayName, MessageBoxButtons.OK, icon);
+  }
 }
