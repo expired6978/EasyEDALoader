@@ -26,7 +26,7 @@ namespace EasyEdaLoaderPlusSetup {
     private readonly Label _status = new Label { Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
     private readonly Button _install = new Button { Text = "Install", Width = 100, Height = 30 };
     private readonly Button _uninstall = new Button { Text = "Uninstall", Width = 100, Height = 30 };
-    private readonly Button _close = new Button { Text = "Close", Width = 100, Height = 30, DialogResult = DialogResult.Cancel };
+    private readonly Button _close = new Button { Text = "Close", Width = 100, Height = 30 };
     private readonly string _version;
     private readonly bool _quietInstall;
 
@@ -53,6 +53,7 @@ namespace EasyEdaLoaderPlusSetup {
 
       _install.Click += (s, e) => Run(install: true);
       _uninstall.Click += (s, e) => Run(install: false);
+      _close.Click += (s, e) => Close();
       _installs.ItemCheck += (s, e) => BeginInvoke(new Action(UpdateButtons));
       Shown += (s, e) => {
         LoadInstallations();

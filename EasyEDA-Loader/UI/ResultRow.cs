@@ -53,7 +53,13 @@ namespace EasyEDA_Loader {
 
     public static ResultRow FromEasyeda(EasyedaApi.PartInfo p) {
       var naming = p.Facts != null ? PartClassifier.Name(p.Facts) : null;
+      var f = p.Facts ?? new PartFacts();
+      string tcr = f.Attr("Temperature Coefficient");
       return new ResultRow {
+        Tolerance = f.Attr("Tolerance"),
+        Rating = f.Attr("Voltage Rating", "Voltage Rated", "Power(Watts)", "Voltage - DC Reverse(Vr)",
+                        "Zener Voltage(Nom)", "Reverse Stand-Off Voltage (Vrwm)", "Drain to Source Voltage"),
+        Grade = tcr,
         PartInfo = p,
         Lcsc = p.Part,
         Mpn = p.Name,

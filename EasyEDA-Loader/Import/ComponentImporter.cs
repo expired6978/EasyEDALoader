@@ -55,12 +55,12 @@ namespace EasyEDA_Loader {
         throw new InvalidOperationException("Could not open the EasyEDA Loader+ libraries.");
       }
 
+      bool schChanged = RemoveEmptyPlaceholder(schLib);
+      bool pcbChanged = false;
       if (_settings.UseSymbolTemplates) {
-        SymbolTemplates.EnsureTemplates(schLib);
+        schChanged |= SymbolTemplates.EnsureTemplates(schLib) > 0;
       }
       var byLcsc = IndexByLcsc(schLib);
-      bool pcbChanged = false;
-      bool schChanged = false;
       using var cancel = new CancellationTokenSource();
 
       foreach (var selection in selections) {
@@ -101,14 +101,39 @@ namespace EasyEDA_Loader {
         }
       }
 
-      if (pcbChanged) {
+      if (pcbChanged | RemoveEmptyPlaceholder(pcbLib)) {
         pcbDocument.DoFileSave("PcbLib");
       }
-      if (schChanged || _settings.UseSymbolTemplates) {
+      if (schChanged) {
         schLib.GraphicallyInvalidate();
         schDocument.DoFileSave("SchLib");
       }
       return summary;
+    }
+
+    /// <summary>
+    /// A new library starts with an empty "Component_1" / "PCBCOMPONENT_1". Removes it once real
+    /// parts exist so the library only lists imported parts.
+    /// </summary>
+    private static bool RemoveEmptyPlaceholder(ISch_Lib lib) {
+      var placeholder = lib.GetState_SchComponentByLibRef("Component_1");
+      if (placeholder == null || SymbolTemplates.Children(placeholder).Any(
+              c => c.GetState_ObjectId() == SCH.TObjectId.ePin)) {
+        return false;
+      }
+      lib.RemoveSchComponent(placeholder);
+      return true;
+    }
+
+    private static bool RemoveEmptyPlaceholder(IPCB_Library lib) {
+      // The plugin never names a footprint PCBCOMPONENT_1, so once the library holds other
+      // footprints the default one is the untouched placeholder.
+      var placeholder = lib.GetComponentByName("PCBCOMPONENT_1");
+      if (placeholder == null || lib.ComponentCount() < 2) {
+        return false;
+      }
+      lib.RemoveComponent(ref placeholder);
+      return true;
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -129,7 +154,7 @@ namespace EasyEDA_Loader {
       var server = AltiumApi.GlobalVars.PCBServer;
       server.PreProcess();
       try {
-        eeFootprint.AddToComponent(libComp, new EeFootprintContext {
+        var context = new EeFootprintContext {
           Box = eeFootprint.BoundingBox,
           Layers = eeFootprint.Layers,
           CancelToken = token,
@@ -140,7 +165,9 @@ namespace EasyEDA_Loader {
           ModelTask = model != null ? Task.Run(() => _api.LoadModelAsync(model.Uuid, token)) : null,
           RawModelTask = model != null ? Task.Run(() => _api.LoadRawModelAsync(model.Uuid, token)) : null,
           Include3dModel = include3d,
-        });
+        };
+        context.UseFootprintOrigin(eeFootprint);
+        eeFootprint.AddToComponent(libComp, context);
       } finally {
         server.PostProcess();
       }

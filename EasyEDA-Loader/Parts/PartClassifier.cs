@@ -446,7 +446,8 @@ namespace EasyEDA_Loader {
     /// </summary>
     public static List<KeyValuePair<string, string>> BomParameters(PartFacts f, PartNaming n) {
       var list = new List<KeyValuePair<string, string>>();
-      void Add(string k, string v) { if (!string.IsNullOrWhiteSpace(v)) {
+      void Add(string k, string v) {
+        if (!string.IsNullOrWhiteSpace(v)) {
           list.Add(new KeyValuePair<string, string>(k, v));
         }
       }

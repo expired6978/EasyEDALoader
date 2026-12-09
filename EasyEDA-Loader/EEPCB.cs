@@ -66,10 +66,15 @@ namespace EasyEDA_Loader {
           return TLayerConstant.eMechanical9;
         case "LeadShapeLayer":
           return TLayerConstant.eMechanical10;
+        case "ComponentPolarityLayer":
+          // Polarity marks (pin 1 dots, "+" signs) sit with the other component markings.
+          return TLayerConstant.eMechanical11;
         case "ComponentMarkingLayer":
           return TLayerConstant.eMechanical11;
         default:
-          throw new LayerMapException($"Invalid layer {layer}");
+          // EasyEDA occasionally adds layers; keep the primitive on a documentation layer.
+          Log.Debug($"Unknown EasyEDA layer '{layer}', using Mechanical 15");
+          return TLayerConstant.eMechanical15;
       }
     }
 
@@ -170,7 +175,7 @@ namespace EasyEDA_Loader {
       model.SetState(rx, ry, rz, AltiumApi.MmToCoord(z));
       stepModel.SetModel(model);
       try {
-        // Builds the body outline from the model so its bounding rectangle is meaningful.
+        // Builds the body's 2D outline from the model.
         stepModel.SetState_FromModel();
       } catch (Exception ex) {
         Log.Debug($"SetState_FromModel failed: {ex.Message}");
@@ -178,30 +183,6 @@ namespace EasyEDA_Loader {
       // Model is created at the bottom-left origin of the board, so we need to offset it
       stepModel.MoveByXY(AltiumApi.MmToCoord(x) + c.GetState_Board().GetState_XOrigin(), AltiumApi.MmToCoord(y) + c.GetState_Board().GetState_YOrigin());
       return stepModel;
-    }
-
-    /// <summary>
-    /// Moves a component body so the centre of its outline is at (x, y) mm relative to the
-    /// footprint origin. Does nothing if Altium reports no usable outline.
-    /// </summary>
-    public static void CenterBodyOn(IPCB_LibComponent c, IPCB_ComponentBody body, double x, double y) {
-      try {
-        var rect = body.BoundingRectangle();
-        if (rect == null || rect.Right - rect.Left <= 0 || rect.Top - rect.Bottom <= 0) {
-          return;
-        }
-
-        var board = c.GetState_Board();
-        int targetX = AltiumApi.MmToCoord(x) + board.GetState_XOrigin();
-        int targetY = AltiumApi.MmToCoord(y) + board.GetState_YOrigin();
-        int dx = targetX - (rect.Left + rect.Right) / 2;
-        int dy = targetY - (rect.Bottom + rect.Top) / 2;
-        if (dx != 0 || dy != 0) {
-          body.MoveByXY(dx, dy);
-        }
-      } catch (Exception ex) {
-        Log.Debug($"Could not centre 3D body: {ex.Message}");
-      }
     }
   }
 }

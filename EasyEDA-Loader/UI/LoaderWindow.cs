@@ -222,7 +222,7 @@ namespace EasyEDA_Loader {
       _grid.View = new TableView {
         ShowGroupPanel = false,
         ShowIndicator = false,
-        AllowEditing = true,
+        AllowEditing = false,
         AutoWidth = false,
         AllowColumnMoving = false,
         NavigationStyle = GridViewNavigationStyle.Row,
@@ -234,7 +234,7 @@ namespace EasyEDA_Loader {
           FieldName = field,
           Header = header,
           Width = new GridColumnWidth(width),
-          ReadOnly = field != nameof(ResultRow.AddToLibrary),
+          ReadOnly = true,
         };
         if (check) {
           column.EditSettings = new CheckEditSettings();
@@ -277,8 +277,19 @@ namespace EasyEDA_Loader {
       _family.EditValueChanged += (s, e) => UpdateFamilyFields();
       _grid.CurrentItemChanged += async (s, e) => await ShowPreviewAsync(e.NewItem as ResultRow);
       if (_grid.View is TableView view) {
+        // Rows navigate as a whole, so the Add check box is toggled here rather than by an
+        // in-place editor: a single click on the box, or a double click anywhere on the row.
+        view.PreviewMouseLeftButtonUp += (s, e) => {
+          var hit = view.CalcHitInfo(e.OriginalSource as DependencyObject);
+          if (hit.InRowCell && hit.Column?.FieldName == nameof(ResultRow.AddToLibrary) &&
+              _grid.GetRow(hit.RowHandle) is ResultRow row) {
+            row.AddToLibrary = !row.AddToLibrary;
+            e.Handled = true;
+          }
+        };
         view.RowDoubleClick += (s, e) => {
-          if (_grid.GetRow(e.HitInfo.RowHandle) is ResultRow row) {
+          if (e.HitInfo.Column?.FieldName != nameof(ResultRow.AddToLibrary) &&
+              _grid.GetRow(e.HitInfo.RowHandle) is ResultRow row) {
             row.AddToLibrary = !row.AddToLibrary;
           }
         };
@@ -323,13 +334,23 @@ namespace EasyEDA_Loader {
           _status.Text = "";
           return;
         }
+        // Parts already ticked stay at the top, so a list can be built up over several searches.
+        var kept = _rows.Where(r => r.AddToLibrary).ToList();
+        var keptCodes = new HashSet<string>(kept.Select(r => r.Lcsc), StringComparer.OrdinalIgnoreCase);
         _rows.Clear();
-        foreach (var row in rows) {
+        foreach (var row in kept.Concat(rows.Where(r => !keptCodes.Contains(r.Lcsc)))) {
           row.CheckedChanged = _ => UpdateButtons();
           _rows.Add(row);
         }
-        _status.Text = rows.Count == 0 ? "No parts found" : $"{rows.Count} part{(rows.Count == 1 ? "" : "s")}";
-        if (rows.Count == 1) {
+        string found = rows.Count == 0 ? "No parts found" : $"{rows.Count} part{(rows.Count == 1 ? "" : "s")}";
+        _status.Text = kept.Count > 0 ? $"{found} · {kept.Count} ticked" : found;
+        // A single result, or an exact LCSC/MPN match, is ticked automatically.
+        string typed = _keywordBox.Text?.Trim() ?? "";
+        var exact = rows.Count == 1 ? rows[0] : rows.FirstOrDefault(
+            r => string.Equals(r.Lcsc, typed, StringComparison.OrdinalIgnoreCase));
+        if (exact != null && search == KeywordSearchAsync) {
+          exact.AddToLibrary = true;
+        } else if (rows.Count == 1) {
           rows[0].AddToLibrary = true;
         }
       } catch (OperationCanceledException) {
@@ -353,7 +374,15 @@ namespace EasyEDA_Loader {
         return null;
       }
       var results = await Task.Run(() => _easyeda.SearchProductInfoAsync(keyword, token), token);
-      return results.Select(ResultRow.FromEasyeda).ToList();
+      bool Exact(EasyedaApi.PartInfo p) =>
+          string.Equals(p.Part, keyword, StringComparison.OrdinalIgnoreCase) ||
+          string.Equals(p.Name, keyword, StringComparison.OrdinalIgnoreCase);
+      return results
+          .OrderByDescending(Exact)
+          .ThenByDescending(p => p.Facts?.PartClass?.StartsWith("Basic", StringComparison.OrdinalIgnoreCase) == true)
+          .ThenByDescending(p => p.Stock)
+          .Select(ResultRow.FromEasyeda)
+          .ToList();
     }
 
     private async Task<List<ResultRow>> ParametricSearchAsync(CancellationToken token) {

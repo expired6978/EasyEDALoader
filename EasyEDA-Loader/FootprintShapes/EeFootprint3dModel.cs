@@ -17,6 +17,14 @@ namespace EasyEDA_Loader {
       double CenterX = double.Parse(originParts[0], System.Globalization.CultureInfo.InvariantCulture);
       double CenterY = double.Parse(originParts[1], System.Globalization.CultureInfo.InvariantCulture);
 
+      // The outline3D child nodes trace the model's footprint on the canvas; the centre of their
+      // bounding box is where EasyEDA draws the model. "c_origin" is sometimes unrelated to the
+      // part (e.g. C19632011), which sent models far off the footprint, so prefer the outline.
+      if (OutlineCentre(node) is (double ox, double oy)) {
+        CenterX = ox;
+        CenterY = oy;
+      }
+
       return new EeFootprint3dModel {
         Name = node.Attrs.Title,
         Uuid = node.Attrs.Uuid,
@@ -34,31 +42,73 @@ namespace EasyEDA_Loader {
         }
       };
     }
-    public async Task<double> GetZOffsetFromOrigin(EeFootprintContext ctx) {
-      double? minZ = null;
-
-      byte[] model = ctx.RawModelTask != null ? await ctx.RawModelTask.ConfigureAwait(false) : await new EasyedaApi().LoadRawModelAsync(Uuid, ctx.CancelToken).ConfigureAwait(false);
-
-      using var reader = new StringReader(Encoding.UTF8.GetString(model));
-
-      string line;
-      while ((line = reader.ReadLine()) != null) {
-        if (line.StartsWith("v ", StringComparison.OrdinalIgnoreCase)) {
-          var parts = line.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-          if (parts.Length >= 4 &&
-              double.TryParse(parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out double z)) {
-            if (!minZ.HasValue || z < minZ) {
-              minZ = z;
-            }
+    private static (double, double)? OutlineCentre(SvgNode node) {
+      double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
+      foreach (var child in node.ChildNodes ?? new System.Collections.Generic.List<ChildNode>()) {
+        var values = (child.Attrs?.Points ?? "").Split(new[] { ' ', ',' }, StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i + 1 < values.Length; i += 2) {
+          if (double.TryParse(values[i], NumberStyles.Float, CultureInfo.InvariantCulture, out double x) &&
+              double.TryParse(values[i + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out double y)) {
+            minX = Math.Min(minX, x);
+            maxX = Math.Max(maxX, x);
+            minY = Math.Min(minY, y);
+            maxY = Math.Max(maxY, y);
           }
         }
       }
-
-      if (!minZ.HasValue) {
-        throw new InvalidDataException("No vertices found in OBJ file.");
+      if (minX > maxX || minY > maxY) {
+        return null;
       }
+      return ((minX + maxX) / 2, (minY + maxY) / 2);
+    }
 
-      return Math.Abs(minZ.Value);
+    /// <summary>
+    /// Where the model's geometry sits relative to its own origin once rotated as Altium will
+    /// rotate it: the XY centre of its bounding box and its lowest Z. Uses the OBJ mesh, which
+    /// shares the STEP file's coordinates.
+    /// </summary>
+    public async Task<(double centreX, double centreY, double minZ)> GetMeshPlacementAsync(EeFootprintContext ctx) {
+      byte[] model = ctx.RawModelTask != null
+          ? await ctx.RawModelTask.ConfigureAwait(false)
+          : await new EasyedaApi().LoadRawModelAsync(Uuid, ctx.CancelToken).ConfigureAwait(false);
+      return MeshPlacement(Encoding.UTF8.GetString(model), Rotation);
+    }
+
+    /// <summary>Rotates every OBJ vertex (X, then Y, then Z, in degrees) and measures the result.</summary>
+    public static (double centreX, double centreY, double minZ) MeshPlacement(string obj, Vec3 rotation) {
+      double rx = rotation.X * Math.PI / 180, ry = rotation.Y * Math.PI / 180, rz = rotation.Z * Math.PI / 180;
+      double cx = Math.Cos(rx), sx = Math.Sin(rx), cy = Math.Cos(ry), sy = Math.Sin(ry);
+      double cz = Math.Cos(rz), sz = Math.Sin(rz);
+      double minX = double.MaxValue, maxX = double.MinValue, minY = double.MaxValue, maxY = double.MinValue;
+      double minZ = double.MaxValue;
+
+      using var reader = new StringReader(obj);
+      string line;
+      while ((line = reader.ReadLine()) != null) {
+        if (!line.StartsWith("v ", StringComparison.Ordinal)) {
+          continue;
+        }
+        var parts = line.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 4 ||
+            !double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double x) ||
+            !double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double y) ||
+            !double.TryParse(parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out double z)) {
+          continue;
+        }
+        // Rotate about X, then Y, then Z.
+        double y1 = y * cx - z * sx, z1 = y * sx + z * cx;
+        double x2 = x * cy + z1 * sy, z2 = -x * sy + z1 * cy;
+        double x3 = x2 * cz - y1 * sz, y3 = x2 * sz + y1 * cz;
+        minX = Math.Min(minX, x3);
+        maxX = Math.Max(maxX, x3);
+        minY = Math.Min(minY, y3);
+        maxY = Math.Max(maxY, y3);
+        minZ = Math.Min(minZ, z2);
+      }
+      if (minZ == double.MaxValue) {
+        throw new InvalidDataException("No vertices found in the OBJ model.");
+      }
+      return ((minX + maxX) / 2, (minY + maxY) / 2, minZ);
     }
 
     public override bool AddToComponent(IPCB_LibComponent c, EeFootprintContext ctx) {
@@ -70,25 +120,23 @@ namespace EasyEDA_Loader {
       try {
         var api = new EasyedaApi();
         var modelTask = ctx.ModelTask ?? api.LoadModelAsync(Uuid, ctx.CancelToken);
-        var heightTask = Task.Run(() => GetZOffsetFromOrigin(ctx));
-        Task.WhenAll(modelTask, heightTask).GetAwaiter().GetResult();
+        var meshTask = Task.Run(() => GetMeshPlacementAsync(ctx));
+        Task.WhenAll(modelTask, meshTask).GetAwaiter().GetResult();
+        var (centreX, centreY, minZ) = meshTask.Result;
 
         File.WriteAllBytes(temp, modelTask.Result);
 
-        // EasyEDA positions a model so that the centre of its XY outline sits on the
-        // "c_origin" point. STEP files often have their origin at a corner instead, which
-        // made models land up and to the right of the footprint. The body is therefore
-        // placed first and then moved so its outline centre matches c_origin exactly.
-        // Z is the model's lowest vertex plus EasyEDA's Z offset.
-        double x = ConvertX(Translation.X, ctx);
-        double y = ConvertY(Translation.Y, ctx);
-        var body = EEPCB.CreateComponentBody(c, temp, Rotation.X, Rotation.Y, Rotation.Z, x, y, Translation.Z + heightTask.Result);
+        // EasyEDA draws the model with the centre of its outline on the outline3D centre and its
+        // lowest point on the board (plus EasyEDA's Z offset). Place the model origin so the
+        // rotated geometry ends up exactly there.
+        double x = ConvertX(Translation.X, ctx) - centreX;
+        double y = ConvertY(Translation.Y, ctx) - centreY;
+        double z = Translation.Z - minZ;
+        var body = EEPCB.CreateComponentBody(c, temp, Rotation.X, Rotation.Y, Rotation.Z, x, y, z);
         if (body == null) {
           throw new InvalidDataException($"Altium could not load the STEP model '{Name}'.");
         }
-
         EEPCB.AddToPCB(c, body);
-        EEPCB.CenterBodyOn(c, body, x, y);
       } catch (Exception ex) {
         if (ctx.Exception != null && !ctx.Exception(ex)) {
           return false;

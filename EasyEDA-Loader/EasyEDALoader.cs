@@ -45,13 +45,13 @@ namespace EasyEDA_Loader {
       var startView = client.GetCurrentView();
       var startDocument = startView?.GetOwnerDocument();
 
+      var settings = Settings.Reload();
       var window = new LoaderWindow();
       new WindowInteropHelper(window) { Owner = Process.GetCurrentProcess().MainWindowHandle };
       if (window.ShowDialog() != true || window.SelectedComponents.Count == 0) {
         return;
       }
 
-      var settings = Settings.Current;
       var summary = new ComponentImporter(settings).Import(window.SelectedComponents);
 
       if (window.CloseDocuments) {
@@ -61,13 +61,13 @@ namespace EasyEDA_Loader {
       if (startDocument != null) {
         client.ShowDocument(startDocument);
       }
+      ReportProblems(summary);
+
       if (window.PlaceInSchematic && summary.LastLibReference != null &&
           AltiumApi.GlobalVars.SCHServer.GetCurrentSchDocument() is ISch_Document sheet &&
           sheet.GetState_ObjectId() == TObjectId.eSheet) {
-        PlaceComponent(settings.SchLibPath, summary.LastLibReference);
+        PlaceComponent(settings, summary.LastLibReference);
       }
-
-      ReportProblems(summary);
     }
 
     private void ApplyTemplates(IServerDocumentView context, ref string parameters) {
@@ -80,23 +80,36 @@ namespace EasyEDA_Loader {
     }
 
     /// <summary>
-    /// Starts Altium's own Place Part command, so the part follows the cursor exactly as when it
-    /// is placed from the SCH Library panel. Falls back to dropping it at the sheet origin.
+    /// Places the part. "Cursor" mode posts Altium's own place command so the part follows the
+    /// cursor exactly as when placed from the SCH Library panel; "Click" mode asks for a location
+    /// and drops the part there.
     /// </summary>
-    private static void PlaceComponent(string libraryPath, string libReference) {
-      try {
-        DXP.Utils.RunCommand("SCH:PlacePart", $"LibReference={libReference}|Library={libraryPath}");
-        return;
-      } catch (Exception ex) {
-        Log.Debug($"SCH:PlacePart failed, placing at origin: {ex.Message}");
+    private static void PlaceComponent(Settings settings, string libReference) {
+      string library = settings.SchLibPath;
+      if (!string.Equals(settings.PlacementMode, "Click", StringComparison.OrdinalIgnoreCase)) {
+        try {
+          // Posted rather than run, so it starts after this command has finished.
+          string parameters = $"LibReference={libReference}|Library={library}|Orientation=0";
+          DXP.Utils.MessageRouterPostCommandToModule(
+              "IntegratedLibrary:PlaceLibraryComponent", ref parameters,
+              AltiumApi.GlobalVars.Client.GetCurrentView());
+          return;
+        } catch (Exception ex) {
+          Log.Warn($"Cursor placement failed, asking for a location instead: {ex.Message}");
+        }
       }
+
       var sheet = AltiumApi.GlobalVars.SCHServer.GetCurrentSchDocument();
-      var component = AltiumApi.GlobalVars.SCHServer.LoadComponentFromLibrary(libReference, libraryPath);
+      var component = AltiumApi.GlobalVars.SCHServer.LoadComponentFromLibrary(libReference, library);
       if (sheet == null || component == null) {
         return;
       }
+      var location = new DXP.Point();
+      if (!sheet.ChooseLocationInteractively(ref location, $"Click to place {libReference}")) {
+        return;
+      }
       sheet.AddSchObject(component);
-      component.MoveToXY(0, 0);
+      component.MoveToXY(location.X, location.Y);
       component.SetState_Orientation(TRotationBy90.eRotate0);
       sheet.GraphicallyInvalidate();
     }

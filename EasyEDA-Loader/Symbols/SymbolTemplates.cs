@@ -176,25 +176,54 @@ namespace EasyEDA_Loader {
         target.RemoveSchObject(child);
       }
 
-      foreach (var child in Children(template).Where(c => GraphicKinds.Contains(c.GetState_ObjectId()))) {
-        var copy = child.Replicate();
-        if (copy == null) {
+      foreach (var child in Children(template)) {
+        var kind = child.GetState_ObjectId();
+        if (!GraphicKinds.Contains(kind)) {
           continue;
         }
-        if (copy is ISch_Pin pin && pinMap != null) {
-          string name = pin.GetState_Name()?.Trim().ToUpperInvariant() ?? "";
-          string key = pinMap.Keys.FirstOrDefault(k => k.ToUpperInvariant() == name);
-          if (key != null) {
-            pin.SetState_Designator(pinMap[key]);
-          }
+        if (kind == TObjectId.ePin && child is ISch_Pin pin) {
+          // Altium does not expose pin properties on replicated pins, so pins are rebuilt from
+          // the template's pin instead of copied.
+          target.AddSchObject(ClonePin(pin, pinMap));
+        } else if (child.Replicate() is ISch_BasicContainer copy) {
+          target.AddSchObject(copy);
         }
-        target.AddSchObject(copy);
       }
 
       CopyTextPlacement(template.GetState_SchDesignator(), target.GetState_SchDesignator());
       CopyTextPlacement(template.GetState_SchComment(), target.GetState_SchComment());
       target.SetState_PinsMoveable(template.GetState_PinsMoveable());
       target.GraphicallyInvalidate();
+    }
+
+    private static ISch_Pin ClonePin(ISch_Pin source, Dictionary<string, string> pinMap) {
+      var pin = AltiumApi.GlobalVars.SCHServer.SchObjectFactory(TObjectId.ePin,
+          TObjectCreationMode.eCreate_Default) as ISch_Pin;
+      if (pin == null) {
+        throw new InvalidOperationException("Altium could not create a pin.");
+      }
+      string name = source.GetState_Name() ?? "";
+      string designator = source.GetState_Designator();
+      if (pinMap != null) {
+        string key = pinMap.Keys.FirstOrDefault(
+            k => string.Equals(k, name.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (key != null) {
+          designator = pinMap[key];
+        }
+      }
+      pin.SetState_OwnerPartId(source.GetState_OwnerPartId());
+      pin.SetState_OwnerPartDisplayMode(source.GetState_OwnerPartDisplayMode());
+      pin.SetState_Location(source.GetState_Location());
+      pin.SetState_Orientation(source.GetState_Orientation());
+      pin.SetState_PinLength(source.GetState_PinLength());
+      pin.SetState_Name(name);
+      pin.SetState_Designator(designator);
+      pin.SetState_Electrical(source.GetState_Electrical());
+      pin.SetState_ShowName(source.GetState_ShowName());
+      pin.SetState_ShowDesignator(source.GetState_ShowDesignator());
+      pin.SetState_IsHidden(source.GetState_IsHidden());
+      pin.SetState_Color(source.GetState_Color());
+      return pin;
     }
 
     private static void CopyTextPlacement(ISch_Parameter from, ISch_Parameter to) {
@@ -260,14 +289,14 @@ namespace EasyEDA_Loader {
         case PartKind.Capacitor:
           d.Pin("1", 170, 0, TRotationBy90.eRotate180, 170);
           d.Pin("2", 230, 0, TRotationBy90.eRotate0, 170);
-          d.Line(170, -80, 170, 80, TSize.eMedium);
-          d.Line(230, -80, 230, 80, TSize.eMedium);
+          d.Line(170, -80, 170, 80, TSize.eSmall);
+          d.Line(230, -80, 230, 80, TSize.eSmall);
           break;
         case PartKind.CapacitorPolarized:
           d.Pin("+", 170, 0, TRotationBy90.eRotate180, 170, designator: "1");
           d.Pin("-", 230, 0, TRotationBy90.eRotate0, 170, designator: "2");
-          d.Line(170, -80, 170, 80, TSize.eMedium);
-          d.Arc(330, 0, 100, 143, 217, TSize.eMedium);
+          d.Line(170, -80, 170, 80, TSize.eSmall);
+          d.Arc(330, 0, 100, 143, 217, TSize.eSmall);
           d.Line(110, 50, 140, 50, TSize.eSmall);   // "+" mark
           d.Line(125, 35, 125, 65, TSize.eSmall);
           break;
@@ -275,7 +304,7 @@ namespace EasyEDA_Loader {
           d.Pin("1", 100, 0, TRotationBy90.eRotate180, 100);
           d.Pin("2", 300, 0, TRotationBy90.eRotate0, 100);
           for (int i = 0; i < 4; ++i) {
-            d.Arc(125 + 50 * i, 0, 25, 0, 180, TSize.eMedium);
+            d.Arc(125 + 50 * i, 0, 25, 0, 180, TSize.eSmall);
           }
           break;
         default:
@@ -283,15 +312,15 @@ namespace EasyEDA_Loader {
           d.Pin("A", 150, 0, TRotationBy90.eRotate180, 150, designator: "1");
           d.Pin("K", 250, 0, TRotationBy90.eRotate0, 150, designator: "2");
           d.Triangle(150, -50, 150, 50, 250, 0);
-          d.Line(250, -50, 250, 50, TSize.eMedium);
+          d.Line(250, -50, 250, 50, TSize.eSmall);
           if (kind == PartKind.Schottky) {
-            d.Line(250, 50, 230, 50, TSize.eMedium);
-            d.Line(230, 50, 230, 35, TSize.eMedium);
-            d.Line(250, -50, 270, -50, TSize.eMedium);
-            d.Line(270, -50, 270, -35, TSize.eMedium);
+            d.Line(250, 50, 230, 50, TSize.eSmall);
+            d.Line(230, 50, 230, 35, TSize.eSmall);
+            d.Line(250, -50, 270, -50, TSize.eSmall);
+            d.Line(270, -50, 270, -35, TSize.eSmall);
           } else if (kind == PartKind.Zener || kind == PartKind.Tvs) {
-            d.Line(250, 50, 230, 60, TSize.eMedium);
-            d.Line(250, -50, 270, -60, TSize.eMedium);
+            d.Line(250, 50, 230, 60, TSize.eSmall);
+            d.Line(250, -50, 270, -60, TSize.eSmall);
           } else if (kind == PartKind.Led) {
             d.Arrow(200, 60, 240, 100);
             d.Arrow(235, 50, 275, 90);

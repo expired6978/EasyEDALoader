@@ -29,6 +29,12 @@ namespace EasyEDA_Loader {
     /// <summary>Remembered dialog option: place the last added part in the open schematic.</summary>
     public bool PlaceInSchematic { get; set; } = true;
 
+    /// <summary>
+    /// How parts are placed: "Cursor" attaches the part to the cursor using Altium's own place
+    /// command (like the Place button in the SCH Library panel); "Click" asks for a location.
+    /// </summary>
+    public string PlacementMode { get; set; } = "Cursor";
+
     [JsonIgnore]
     public string SchLibPath => Path.Combine(LibraryFolder, SchLibName);
 
@@ -46,8 +52,11 @@ namespace EasyEDA_Loader {
 
     private static Settings _current;
 
-    /// <summary>The settings for this session, loaded on first use.</summary>
+    /// <summary>The current settings, loaded on first use.</summary>
     public static Settings Current => _current ??= Load();
+
+    /// <summary>Re-reads the settings file so edits apply without restarting Altium.</summary>
+    public static Settings Reload() => _current = Load();
 
     /// <summary>Loads the settings file, creating it with defaults when it does not exist.</summary>
     public static Settings Load() {

@@ -90,14 +90,14 @@ namespace EasyEDA_Loader {
     /// </summary>
     public async Task<List<PassiveResult>> SearchAsync(PassiveQuery query, int maxResults,
                                                        CancellationToken token) {
-      var results = new List<PassiveResult>();
       string keyword = BuildKeyword(query);
-      for (int page = 1; page <= MaxPages && results.Count < maxResults; ++page) {
-        var (items, total) = await FetchPageAsync(query, keyword, page, token).ConfigureAwait(false);
-        results.AddRange(items.Where(r => Matches(r, query)));
-        if (page * PageSize >= total) {
-          break;
-        }
+      var (first, total) = await FetchPageAsync(query, keyword, 1, token).ConfigureAwait(false);
+      var results = first.Where(r => Matches(r, query)).ToList();
+      int pages = Math.Min(MaxPages, (total + PageSize - 1) / PageSize);
+      if (pages > 1 && results.Count < maxResults) {
+        var rest = await Task.WhenAll(Enumerable.Range(2, pages - 1)
+            .Select(page => FetchPageAsync(query, keyword, page, token))).ConfigureAwait(false);
+        results.AddRange(rest.SelectMany(r => r.items).Where(r => Matches(r, query)));
       }
       return results
           .GroupBy(r => r.LcscCode).Select(g => g.First())
