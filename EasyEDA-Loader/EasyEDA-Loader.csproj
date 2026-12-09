@@ -1,45 +1,83 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <!--
+    EasyEDA Loader+ (Altium Designer extension).
+
+    Build on Windows:   dotnet build -c Release   (or run ..\Build.ps1)
+    Altium's SDK and DevExpress assemblies are referenced from your Altium installation.
+    Set AltiumSystemDir if Altium is not installed in the default location, e.g.
+      dotnet build -c Release -p:AltiumSystemDir="D:\Altium\AD26\System"
+    Alternatively copy the assemblies into .\Assemblies (git-ignored).
+
+    Building on Linux/macOS (CI): pass -p:WinDesktopRefDir=<folder with the WPF/WinForms
+    assemblies> because the WindowsDesktop SDK is Windows-only. The UI is built in code, so no
+    XAML compiler is needed.
+  -->
+
   <PropertyGroup>
-    <TargetFramework>net6.0-windows</TargetFramework>
+    <TargetFramework Condition="'$(WinDesktopRefDir)' == ''">net8.0-windows</TargetFramework>
+    <TargetFramework Condition="'$(WinDesktopRefDir)' != ''">net8.0</TargetFramework>
     <OutputType>Library</OutputType>
-    <AssemblyName>EasyEDA-Loader</AssemblyName>
+    <AssemblyName>EasyEDA-Loader-Plus</AssemblyName>
     <RootNamespace>EasyEDA_Loader</RootNamespace>
-    <LangVersion>9.0</LangVersion>
-    <UseWPF>true</UseWPF>
-    <UseWindowsForms>true</UseWindowsForms>
+    <LangVersion>10.0</LangVersion>
+    <Nullable>disable</Nullable>
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
     <DebugType>embedded</DebugType>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
   </PropertyGroup>
 
-  <ItemGroup>
-    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+  <!-- Where to find Altium's assemblies: .\Assemblies if present, else the default install. -->
+  <PropertyGroup Condition="'$(AltiumSystemDir)' == '' And Exists('$(MSBuildThisFileDirectory)Assemblies\Altium.SDK.dll')">
+    <AltiumSystemDir>$(MSBuildThisFileDirectory)Assemblies</AltiumSystemDir>
+    <DevExpressDir>$(MSBuildThisFileDirectory)Assemblies</DevExpressDir>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(AltiumSystemDir)' == ''">
+    <AltiumSystemDir>C:\Program Files\Altium\AD26\System</AltiumSystemDir>
+  </PropertyGroup>
+  <PropertyGroup>
+    <DevExpressDir Condition="'$(DevExpressDir)' == ''">$(AltiumSystemDir)\DotNet\DevExpress.Wpf</DevExpressDir>
+    <AltiumSkinsDir Condition="'$(AltiumSkinsDir)' == '' And Exists('$(AltiumSystemDir)\Altium.Controls.Skins.dll')">$(AltiumSystemDir)</AltiumSkinsDir>
+    <AltiumSkinsDir Condition="'$(AltiumSkinsDir)' == ''">$(AltiumSystemDir)\..</AltiumSkinsDir>
+    <DevExpressVersion Condition="'$(DevExpressVersion)' == ''">v24.1</DevExpressVersion>
+  </PropertyGroup>
+
+  <!-- On Windows use the normal desktop framework reference. -->
+  <PropertyGroup Condition="'$(WinDesktopRefDir)' == ''">
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(WinDesktopRefDir)' != ''">
+    <Reference Include="$(WinDesktopRefDir)\*.dll" Private="false" />
   </ItemGroup>
 
   <ItemGroup>
-    <Reference Include="Altium.Controls"><HintPath>Assemblies\Altium.Controls.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="Altium.Controls.Skins"><HintPath>Assemblies\Altium.Controls.Skins.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="Altium.SDK"><HintPath>Assemblies\Altium.SDK.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="Altium.SDK.Interfaces"><HintPath>Assemblies\Altium.SDK.Interfaces.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="DevExpress.Data.v22.1"><HintPath>Assemblies\DevExpress.Data.v22.1.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="DevExpress.Mvvm.v22.1"><HintPath>Assemblies\DevExpress.Mvvm.v22.1.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="DevExpress.Printing.v22.1.Core"><HintPath>Assemblies\DevExpress.Printing.v22.1.Core.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="DevExpress.Utils.v22.1"><HintPath>Assemblies\DevExpress.Utils.v22.1.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="DevExpress.Xpf.Core.v22.1"><HintPath>Assemblies\DevExpress.Xpf.Core.v22.1.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="DevExpress.Xpf.Grid.v22.1.Core"><HintPath>Assemblies\DevExpress.Xpf.Grid.v22.1.Core.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="DevExpress.Xpf.Grid.v22.1"><HintPath>Assemblies\DevExpress.Xpf.Grid.v22.1.dll</HintPath><Private>false</Private></Reference>
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" Condition="'$(NewtonsoftJsonPath)' == ''" />
+    <Reference Include="Newtonsoft.Json" Condition="'$(NewtonsoftJsonPath)' != ''">
+      <HintPath>$(NewtonsoftJsonPath)</HintPath>
+      <Private>true</Private>
+    </Reference>
   </ItemGroup>
 
   <ItemGroup>
-    <Content Include="EasyEDA-Loader.Ins"><CopyToOutputDirectory>Always</CopyToOutputDirectory></Content>
-    <Content Include="EasyEDA-Loader.rcs"><CopyToOutputDirectory>Always</CopyToOutputDirectory></Content>
+    <Reference Include="Altium.Controls"><HintPath>$(AltiumSystemDir)\Altium.Controls.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Altium.Controls.Skins"><HintPath>$(AltiumSkinsDir)\Altium.Controls.Skins.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Altium.SDK"><HintPath>$(AltiumSystemDir)\Altium.SDK.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Altium.SDK.Interfaces"><HintPath>$(AltiumSystemDir)\Altium.SDK.Interfaces.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="DevExpress.Data.$(DevExpressVersion)"><HintPath>$(DevExpressDir)\DevExpress.Data.$(DevExpressVersion).dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="DevExpress.Mvvm.$(DevExpressVersion)"><HintPath>$(DevExpressDir)\DevExpress.Mvvm.$(DevExpressVersion).dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="DevExpress.Printing.$(DevExpressVersion).Core"><HintPath>$(DevExpressDir)\DevExpress.Printing.$(DevExpressVersion).Core.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="DevExpress.Utils.$(DevExpressVersion)"><HintPath>$(DevExpressDir)\DevExpress.Utils.$(DevExpressVersion).dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="DevExpress.Xpf.Core.$(DevExpressVersion)"><HintPath>$(DevExpressDir)\DevExpress.Xpf.Core.$(DevExpressVersion).dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="DevExpress.Xpf.Grid.$(DevExpressVersion).Core"><HintPath>$(DevExpressDir)\DevExpress.Xpf.Grid.$(DevExpressVersion).Core.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="DevExpress.Xpf.Grid.$(DevExpressVersion)"><HintPath>$(DevExpressDir)\DevExpress.Xpf.Grid.$(DevExpressVersion).dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
 
   <ItemGroup>
-    <EmbeddedResource Remove="Properties\licenses.licx" />
-    <None Remove="packages.config" />
+    <Content Include="EasyEDA-Loader-Plus.Ins"><CopyToOutputDirectory>Always</CopyToOutputDirectory></Content>
+    <Content Include="EasyEDA-Loader-Plus.rcs"><CopyToOutputDirectory>Always</CopyToOutputDirectory></Content>
   </ItemGroup>
 
 </Project>

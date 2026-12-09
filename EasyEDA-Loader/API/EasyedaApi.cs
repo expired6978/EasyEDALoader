@@ -1,8 +1,6 @@
-using Newtonsoft.Json;
-using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
@@ -10,428 +8,285 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Media.Imaging;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
-namespace EasyEDA_Loader
-{
-    public class EasyedaApi
-    {
-        private const string Version = "6.4.19.5";
-        private const string UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36";
-        private HttpClient HttpClient;
+namespace EasyEDA_Loader {
+  /// <summary>One HttpClient for the whole plugin, as recommended for HttpClient.</summary>
+  internal static class Http {
+    public const string UserAgent =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
+        "Chrome/142.0.0.0 Safari/537.36";
 
-        public EasyedaApi()
-        {
-            HttpClient = new HttpClient(new HttpClientHandler
-            {
-                AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate
-            })
-            {
-                Timeout = TimeSpan.FromSeconds(30)
-            };
+    public static readonly HttpClient Client = Create();
 
-            HttpClient.DefaultRequestHeaders.Clear();
-            HttpClient.DefaultRequestHeaders.Add("Accept-Encoding", "gzip, deflate, br");
-            HttpClient.DefaultRequestHeaders.Add("Accept", "application/json, text/javascript, */*; q=0.01");
-            HttpClient.DefaultRequestHeaders.Add("User-Agent", UserAgent);
+    // EasyEDA starts answering with an HTML error page when it gets many requests at once, so
+    // requests to it go through this gate (at most three at a time) and are retried with back-off.
+    // EasyEDA refuses requests for about a minute after a burst of 20-30, so requests go out two at
+    // a time and a refused one is retried for a little over a minute before giving up.
+    private static readonly SemaphoreSlim EasyedaGate = new SemaphoreSlim(2);
+    private static readonly int[] RetryDelaysMs = { 3000, 8000, 20000, 40000 };
+
+    /// <summary>
+    /// Sends a request to EasyEDA, retrying while it reports that it is busy (HTTP 429/403/5xx or
+    /// an HTML page instead of JSON). <paramref name="makeRequest"/> builds a fresh request per try.
+    /// </summary>
+    public static async Task<string> SendEasyedaAsync(Func<HttpRequestMessage> makeRequest, CancellationToken token) {
+      for (int attempt = 0; ; ++attempt) {
+        string body = null;
+        bool busy;
+        await EasyedaGate.WaitAsync(token).ConfigureAwait(false);
+        try {
+          using var request = makeRequest();
+          Log.Debug($"{request.Method} {request.RequestUri}");
+          using var response = await Client.SendAsync(request, token).ConfigureAwait(false);
+          int status = (int)response.StatusCode;
+          busy = status == 429 || status == 403 || status >= 500;
+          if (!busy) {
+            response.EnsureSuccessStatusCode();
+            body = await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
+            busy = body.TrimStart().StartsWith("<", StringComparison.Ordinal);
+          }
+        } finally {
+          EasyedaGate.Release();
         }
-
-        private void LogResponse(string content)
-        {
-            try
-            {
-                var jsonObj = JToken.Parse(content);
-                string prettyJson = jsonObj.ToString(Formatting.Indented);
-                Debug.WriteLine($"[API] Response Content (Pretty JSON):\n{prettyJson}");
-                Console.WriteLine($"[API] Response Content (Pretty JSON):\n{prettyJson}");
-            }
-            catch
-            {
-                Debug.WriteLine($"[API] Response Content: {content}");
-                Console.WriteLine($"[API] Response Content: {content}");
-            }
+        if (!busy) {
+          return body;
         }
-
-        public async Task<Root> GetComponentJsonAsync(string lcscId, CancellationToken cancellationToken)
-        {
-            string url = $"https://easyeda.com/api/products/{lcscId}/components?version={Version}";
-            Debug.WriteLine($"[API] GET Request: {url}");
-            Console.WriteLine($"[API] GET Request: {url}");
-
-            try
-            {
-                var response = await HttpClient.GetAsync(url, cancellationToken);
-                Debug.WriteLine($"[API] Response Status: {(int)response.StatusCode} {response.StatusCode}");
-                Console.WriteLine($"[API] Response Status: {(int)response.StatusCode} {response.StatusCode}");
-                
-                response.EnsureSuccessStatusCode();
-                var content = await response.Content.ReadAsStringAsync();
-                
-                Debug.WriteLine($"[API] Response Length: {content.Length} characters");
-                Console.WriteLine($"[API] Response Length: {content.Length} characters");
-                LogResponse(content);
-                
-                var result = JsonConvert.DeserializeObject<Root>(content);
-                Debug.WriteLine($"[API] Deserialized successfully");
-                Console.WriteLine($"[API] Deserialized successfully");
-                
-                return result;
-            }
-            catch (OperationCanceledException cancel)
-            {
-                Debug.WriteLine($"[API] Download was cancelled: {cancel.Message}");
-                Console.WriteLine($"Download was cancelled: {cancel.Message}");
-                return null;
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"[API] Error: {ex.Message}");
-                Debug.WriteLine($"[API] Stack Trace: {ex.StackTrace}");
-                Console.WriteLine($"[API] Error: {ex.Message}");
-                Console.WriteLine($"[API] Stack Trace: {ex.StackTrace}");
-                throw ex;
-            }
+        if (attempt >= RetryDelaysMs.Length) {
+          throw new InvalidOperationException(
+              "EasyEDA is limiting requests right now (too many in a short time). Wait a minute and try again.");
         }
-
-        public async Task<BitmapImage> LoadPngAsync(string imageUrl, CancellationToken cancellationToken)
-        {
-            // Add the host path if it doesnt exist
-            if (!imageUrl.Contains("//"))
-            {
-                imageUrl = "//image.lceda.cn" + imageUrl;
-            }
-
-            string fullUrl = $"https:{imageUrl}";
-            Debug.WriteLine($"[API] GET Request (Image): {fullUrl}");
-            Console.WriteLine($"[API] GET Request (Image): {fullUrl}");
-
-            try
-            {
-                var res = await HttpClient.GetAsync(fullUrl, cancellationToken);
-                Debug.WriteLine($"[API] Response Status: {(int)res.StatusCode} {res.StatusCode}");
-                Console.WriteLine($"[API] Response Status: {(int)res.StatusCode} {res.StatusCode}");
-                
-                res.EnsureSuccessStatusCode();
-                var imageData = await res.Content.ReadAsByteArrayAsync();
-                
-                Debug.WriteLine($"[API] Image Data Length: {imageData.Length} bytes");
-                Console.WriteLine($"[API] Image Data Length: {imageData.Length} bytes");
-
-                var bitmap = new BitmapImage();
-                var stream = new MemoryStream(imageData);
-
-                bitmap.BeginInit();
-                bitmap.CacheOption = BitmapCacheOption.OnLoad;
-                bitmap.StreamSource = stream;
-                bitmap.EndInit();
-                bitmap.Freeze();
-                
-                Debug.WriteLine($"[API] Image loaded successfully");
-                Console.WriteLine($"[API] Image loaded successfully");
-                return bitmap;
-            }
-            catch (OperationCanceledException cancel)
-            {
-                Debug.WriteLine($"[API] Download was cancelled: {cancel.Message}");
-                Console.WriteLine($"Download was cancelled: {cancel.Message}");
-                return null;
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"[API] Error loading image: {ex.Message}");
-                Console.WriteLine($"[API] Error loading image: {ex.Message}");
-                throw ex;
-            }
-        }
-
-        public async Task<byte[]> LoadModelAsync(string modelUuid, CancellationToken cancellationToken)
-        {
-            string url = $"https://modules.easyeda.com/qAxj6KHrDKw4blvCG8QJPs7Y/{modelUuid}";
-            Debug.WriteLine($"[API] GET Request (Model): {url}");
-            Console.WriteLine($"[API] GET Request (Model): {url}");
-
-            try
-            {
-                var res = await HttpClient.GetAsync(url, cancellationToken);
-                Debug.WriteLine($"[API] Response Status: {(int)res.StatusCode} {res.StatusCode}");
-                Console.WriteLine($"[API] Response Status: {(int)res.StatusCode} {res.StatusCode}");
-                
-                res.EnsureSuccessStatusCode();
-                var data = await res.Content.ReadAsByteArrayAsync();
-                
-                Debug.WriteLine($"[API] Model Data Length: {data.Length} bytes");
-                Console.WriteLine($"[API] Model Data Length: {data.Length} bytes");
-                return data;
-            }
-            catch (OperationCanceledException cancel)
-            {
-                Debug.WriteLine($"[API] Download was cancelled: {cancel.Message}");
-                Console.WriteLine($"Download was cancelled: {cancel.Message}");
-                return null;
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"[API] Error loading model: {ex.Message}");
-                Console.WriteLine($"[API] Error loading model: {ex.Message}");
-                throw ex;
-            }
-        }
-
-        public async Task<byte[]> LoadRawModelAsync(string modelUuid, CancellationToken cancellationToken)
-        {
-            string url = $"https://modules.easyeda.com/3dmodel/{modelUuid}";
-            Debug.WriteLine($"[API] GET Request (Raw Model): {url}");
-            Console.WriteLine($"[API] GET Request (Raw Model): {url}");
-
-            try
-            {
-                var res = await HttpClient.GetAsync(url, cancellationToken);
-                Debug.WriteLine($"[API] Response Status: {(int)res.StatusCode} {res.StatusCode}");
-                Console.WriteLine($"[API] Response Status: {(int)res.StatusCode} {res.StatusCode}");
-                
-                res.EnsureSuccessStatusCode();
-                var data = await res.Content.ReadAsByteArrayAsync();
-                
-                Debug.WriteLine($"[API] Raw Model Data Length: {data.Length} bytes");
-                Console.WriteLine($"[API] Raw Model Data Length: {data.Length} bytes");
-                return data;
-            }
-            catch (OperationCanceledException cancel)
-            {
-                Debug.WriteLine($"[API] Download was cancelled: {cancel.Message}");
-                Console.WriteLine($"Download was cancelled: {cancel.Message}");
-                return null;
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"[API] Error loading raw model: {ex.Message}");
-                Console.WriteLine($"[API] Error loading raw model: {ex.Message}");
-                throw ex;
-            }
-        }
-
-        public class PartInfo
-        {
-            public string Name { get; set; }
-            public string Part { get; set; }
-            public string Description { get; set; }
-            public ProductInfo Info { get; set; }
-            public bool HasSymbol { get; set; }
-            public bool Has3d { get; set; }
-            public bool HasFootprint { get; set; }
-        }
-
-        public class ProductInfo
-        {
-            public string Description { get; set; }
-            public Vec3 Size { get; set; }
-            public Vec3 Rotation { get; set; }
-            public Vec3 Offset { get; set; }
-            public Dictionary<string, string> Parameters { get; set; }
-        }
-        public async Task<ProductInfo> GetProductInfoAsync(string search, string uuid)
-        {
-            string url = $"https://pro.easyeda.com/api/v2/devices/search";
-            Debug.WriteLine($"[API] POST Request: {url}");
-            Console.WriteLine($"[API] POST Request: {url}");
-            
-            var formData = new Dictionary<string, string>
-            {
-                { "page", "1" },
-                { "pageSize", "1" },
-                { "uid", uuid },
-                { "path", uuid },
-                { "wd", search.ToLower() },
-                { "returnListStyle", "classifyarr" }
-            };
-            
-            Debug.WriteLine($"[API] Request Data: {string.Join(", ", formData.Select(kvp => $"{kvp.Key}={kvp.Value}"))}");
-            Console.WriteLine($"[API] Request Data: {string.Join(", ", formData.Select(kvp => $"{kvp.Key}={kvp.Value}"))}");
-            
-            var content = new FormUrlEncodedContent(formData);
-            
-            var request = new HttpRequestMessage(HttpMethod.Post, url);
-            request.Content = content;
-            request.Headers.Add("Referer", "https://pro.easyeda.com/editor");
-            request.Headers.Add("Origin", "https://pro.easyeda.com");
-            request.Headers.Add("X-Requested-With", "XMLHttpRequest");
-            request.Headers.Add("sec-fetch-dest", "empty");
-            request.Headers.Add("sec-fetch-mode", "cors");
-            request.Headers.Add("sec-fetch-site", "same-origin");
-
-            try
-            {
-                var response = await HttpClient.SendAsync(request);
-                Debug.WriteLine($"[API] Response Status: {(int)response.StatusCode} {response.StatusCode}");
-                Console.WriteLine($"[API] Response Status: {(int)response.StatusCode} {response.StatusCode}");
-                
-                response.EnsureSuccessStatusCode();
-                string result = await response.Content.ReadAsStringAsync();
-                
-                Debug.WriteLine($"[API] Response Length: {result.Length} characters");
-                Console.WriteLine($"[API] Response Length: {result.Length} characters");
-                LogResponse(result);
-                
-                JObject obj = JObject.Parse(result);
-                JObject obj_info = (JObject)obj["result"]["lists"]["lcsc"][0];
-                var attributes = obj_info["attributes"].ToObject<Dictionary<string, string>>();
-                return ProductFromAttributes(attributes, obj_info["description"].ToString());
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"[API] Error: {ex.Message}");
-                Console.WriteLine($"[API] Error: {ex.Message}");
-                return null;
-            }
-        }
-
-        static public ProductInfo ProductFromAttributes(Dictionary<string, string> attributes, string description)
-        {
-            Vec3 size = null;
-            Vec3 rotation = null;
-            Vec3 offset = null;
-
-            if (attributes != null && attributes.ContainsKey("3D Model Transform"))
-            {
-                try
-                {
-                    var transformInfo = attributes["3D Model Transform"].Split(',');
-                    if (transformInfo.Length >= 9)
-                    {
-                        size = new Vec3
-                        {
-                            X = EeShape.ConvertToMM(double.Parse(transformInfo[0], System.Globalization.CultureInfo.InvariantCulture)) / 10,
-                            Y = EeShape.ConvertToMM(double.Parse(transformInfo[1], System.Globalization.CultureInfo.InvariantCulture)) / 10,
-                            Z = EeShape.ConvertToMM(double.Parse(transformInfo[2], System.Globalization.CultureInfo.InvariantCulture)) / 10,
-                        };
-                        rotation = new Vec3
-                        {
-                            X = double.Parse(transformInfo[3], System.Globalization.CultureInfo.InvariantCulture),
-                            Y = double.Parse(transformInfo[4], System.Globalization.CultureInfo.InvariantCulture),
-                            Z = double.Parse(transformInfo[5], System.Globalization.CultureInfo.InvariantCulture),
-                        };
-                        offset = new Vec3
-                        {
-                            X = EeShape.ConvertToMM(double.Parse(transformInfo[6], System.Globalization.CultureInfo.InvariantCulture)) / 10,
-                            Y = EeShape.ConvertToMM(double.Parse(transformInfo[7], System.Globalization.CultureInfo.InvariantCulture)) / 10,
-                            Z = EeShape.ConvertToMM(double.Parse(transformInfo[8], System.Globalization.CultureInfo.InvariantCulture)) / 10,
-                        };
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Debug.WriteLine($"[API] Error parsing 3D Model Transform: {ex.Message}");
-                    Console.WriteLine($"[API] Error parsing 3D Model Transform: {ex.Message}");
-                }
-            }
-
-            List<string> keysToRemove = new()
-            {
-                "Add into BOM",
-                "Convert to PCB",
-                "Symbol",
-                "Designator",
-                "Footprint",
-                "3D Model",
-                "3D Model Title",
-                "3D Model Transform",
-                "Name"
-            };
-            
-            return new ProductInfo
-            {
-                Description = description,
-                Size = size,
-                Rotation = rotation,
-                Offset = offset,
-                Parameters = attributes?.Where(kvp => !keysToRemove.Contains(kvp.Key) && kvp.Value != "-").ToDictionary(kvp => kvp.Key, kvp => kvp.Value) ?? new Dictionary<string, string>()
-            };
-        }
-
-        public async Task<List<PartInfo>> SearchProductInfoAsync(string lcscId)
-        {
-            // The server now reads the part number from the query string and ignores the JSON body
-            string url = $"https://pro.easyeda.com/api/v2/eda/product/search?keyword={lcscId}";
-            Debug.WriteLine($"[API] POST Request: {url}");
-            Console.WriteLine($"[API] POST Request: {url}");
-
-            var payload = new
-            {
-                codes = lcscId
-            };
-            
-            string jsonPayload = JsonConvert.SerializeObject(payload);
-            Debug.WriteLine($"[API] Request Payload: {jsonPayload}");
-            Console.WriteLine($"[API] Request Payload: {jsonPayload}");
-
-            var content = new StringContent(jsonPayload, Encoding.UTF8, "application/json");
-            
-            var request = new HttpRequestMessage(HttpMethod.Post, url);
-            request.Content = content;
-            request.Headers.Add("Referer", "https://pro.easyeda.com/editor");
-            request.Headers.Add("Origin", "https://pro.easyeda.com");
-            request.Headers.Add("X-Requested-With", "XMLHttpRequest");
-            request.Headers.Add("sec-fetch-dest", "empty");
-            request.Headers.Add("sec-fetch-mode", "cors");
-            request.Headers.Add("sec-fetch-site", "same-origin");
-            
-            try
-            {
-                var response = await HttpClient.SendAsync(request);
-                Debug.WriteLine($"[API] Response Status: {(int)response.StatusCode} {response.StatusCode}");
-                Console.WriteLine($"[API] Response Status: {(int)response.StatusCode} {response.StatusCode}");
-                
-                response.EnsureSuccessStatusCode();
-                string result = await response.Content.ReadAsStringAsync();
-                
-                Debug.WriteLine($"[API] Response Length: {result.Length} characters");
-                Console.WriteLine($"[API] Response Length: {result.Length} characters");
-                LogResponse(result);
-                
-                JObject obj = JObject.Parse(result);
-                JArray products = (JArray)obj["result"]["productList"];
-                List<PartInfo> productList = new();
-                foreach(var product in products)
-                {
-                    ProductInfo productInfo = new ProductInfo();
-                    bool has3d = false;
-                    bool hasSymbol = false;
-                    bool hasFootprint = false;
-                    try
-                    {
-                        JObject device_info = (JObject)product["device_info"];
-                        var attributes = device_info["attributes"].ToObject<Dictionary<string, string>>();
-                        productInfo = ProductFromAttributes(attributes, device_info != null ? device_info["Description"].ToString() : "");
-                        
-                        hasSymbol = device_info["symbol_info"] != null;
-                        hasFootprint = device_info["footprint_info"] != null;
-                        has3d = device_info["footprint_info"]?["model_3d"] != null;
-                    }
-                    catch (Exception)
-                    {
-
-                    }
-                    productList.Add(new PartInfo
-                    {
-                        Name = product["mpn"].ToString(),
-                        Part = product["number"].ToString(),
-                        Description = productInfo.Description ?? "",
-                        Info = productInfo,
-                        HasSymbol = hasSymbol,
-                        HasFootprint = hasFootprint,
-                        Has3d = has3d,
-                    });
-                }
-                
-                Debug.WriteLine($"[API] Found {productList.Count} products");
-                Console.WriteLine($"[API] Found {productList.Count} products");
-                return productList;
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"[API] Error: {ex.Message}");
-                Console.WriteLine($"[API] Error: {ex.Message}");
-                return null;
-            }
-        }
+        Log.Warn($"EasyEDA busy, retrying in {RetryDelaysMs[attempt] / 1000} s");
+        await Task.Delay(RetryDelaysMs[attempt], token).ConfigureAwait(false);
+      }
     }
+
+    private static HttpClient Create() {
+      var client = new HttpClient(new HttpClientHandler {
+        AutomaticDecompression = System.Net.DecompressionMethods.GZip |
+                                 System.Net.DecompressionMethods.Deflate |
+                                 System.Net.DecompressionMethods.Brotli,
+      }) {
+        Timeout = TimeSpan.FromSeconds(30),
+      };
+      client.DefaultRequestHeaders.Add("Accept", "application/json, text/javascript, */*; q=0.01");
+      client.DefaultRequestHeaders.Add("User-Agent", UserAgent);
+      return client;
+    }
+  }
+
+  /// <summary>Client for the EasyEDA / LCSC component APIs.</summary>
+  public class EasyedaApi {
+    private const string EditorVersion = "6.4.19.5";
+    private const string ProSite = "https://pro.easyeda.com";
+
+    /// <summary>Downloads the symbol, footprint and 3D model references for an LCSC part.</summary>
+    public async Task<Root> GetComponentJsonAsync(string lcscId, CancellationToken token) {
+      string url = $"https://easyeda.com/api/products/{Uri.EscapeDataString(lcscId)}/components" +
+                   $"?version={EditorVersion}";
+      string content = await Http.SendEasyedaAsync(() => new HttpRequestMessage(HttpMethod.Get, url), token)
+          .ConfigureAwait(false);
+      return JsonConvert.DeserializeObject<Root>(content);
+    }
+
+    /// <summary>Loads a thumbnail image. Returns null on failure.</summary>
+    public async Task<BitmapImage> LoadPngAsync(string imageUrl, CancellationToken token) {
+      if (!imageUrl.Contains("//")) {
+        imageUrl = "//image.lceda.cn" + imageUrl;
+      }
+      byte[] data = await GetBytesAsync($"https:{imageUrl}", token).ConfigureAwait(false);
+      var bitmap = new BitmapImage();
+      bitmap.BeginInit();
+      bitmap.CacheOption = BitmapCacheOption.OnLoad;
+      bitmap.StreamSource = new MemoryStream(data);
+      bitmap.EndInit();
+      bitmap.Freeze();
+      return bitmap;
+    }
+
+    /// <summary>Downloads the STEP model for a 3D model UUID.</summary>
+    public Task<byte[]> LoadModelAsync(string modelUuid, CancellationToken token) =>
+        GetBytesAsync($"https://modules.easyeda.com/qAxj6KHrDKw4blvCG8QJPs7Y/{modelUuid}", token);
+
+    /// <summary>Downloads the OBJ mesh for a 3D model UUID (used to find the model's base).</summary>
+    public Task<byte[]> LoadRawModelAsync(string modelUuid, CancellationToken token) =>
+        GetBytesAsync($"https://modules.easyeda.com/3dmodel/{modelUuid}", token);
+
+    private static async Task<byte[]> GetBytesAsync(string url, CancellationToken token) {
+      Log.Debug($"GET {url}");
+      using var response = await Http.Client.GetAsync(url, token).ConfigureAwait(false);
+      response.EnsureSuccessStatusCode();
+      return await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
+    }
+
+    /// <summary>Search result row.</summary>
+    public class PartInfo {
+      public string Name { get; set; }
+      public string Part { get; set; }
+      public string Description { get; set; }
+      public ProductInfo Info { get; set; }
+      public PartFacts Facts { get; set; }
+      public bool HasSymbol { get; set; }
+      public bool Has3d { get; set; }
+      public bool HasFootprint { get; set; }
+      public int Stock { get; set; }
+      public string PartClass => Facts?.PartClass;
+      public string Package => Facts?.Package;
+    }
+
+    /// <summary>Description and parameters copied into the schematic component.</summary>
+    public class ProductInfo {
+      public string Description { get; set; }
+      public Dictionary<string, string> Parameters { get; set; } = new Dictionary<string, string>();
+    }
+
+    /// <summary>Attributes that are EasyEDA bookkeeping rather than useful part parameters.</summary>
+    private static readonly HashSet<string> IgnoredAttributes = new HashSet<string>(
+        StringComparer.OrdinalIgnoreCase) {
+      "Add into BOM", "Convert to PCB", "Symbol", "Designator", "Footprint", "3D Model",
+      "3D Model Title", "3D Model Transform", "Name", "LCSC Part Name", "Supplier",
+    };
+
+    /// <summary>Builds a ProductInfo from the EasyEDA "attributes" dictionary.</summary>
+    public static ProductInfo ProductFromAttributes(Dictionary<string, string> attributes,
+                                                    string description) {
+      return new ProductInfo {
+        Description = description,
+        Parameters = attributes?
+            .Where(kvp => !IgnoredAttributes.Contains(kvp.Key) && kvp.Value != "-" &&
+                          !string.IsNullOrWhiteSpace(kvp.Value))
+            .ToDictionary(kvp => kvp.Key, kvp => kvp.Value) ?? new Dictionary<string, string>(),
+      };
+    }
+
+    /// <summary>
+    /// Searches EasyEDA Pro for a part number or keyword. Returns an empty list when nothing
+    /// matches; throws on network errors so the caller can show a message.
+    /// </summary>
+    public async Task<List<PartInfo>> SearchProductInfoAsync(string keyword,
+                                                             CancellationToken token = default) {
+      // The server reads the part number from the query string and ignores the JSON body.
+      string url = $"{ProSite}/api/v2/eda/product/search?keyword={Uri.EscapeDataString(keyword)}";
+      HttpRequestMessage MakeRequest() {
+        var request = new HttpRequestMessage(HttpMethod.Post, url) {
+          Content = new StringContent(JsonConvert.SerializeObject(new { codes = keyword }),
+                                      Encoding.UTF8, "application/json"),
+        };
+        request.Headers.Add("Referer", $"{ProSite}/editor");
+        request.Headers.Add("Origin", ProSite);
+        request.Headers.Add("X-Requested-With", "XMLHttpRequest");
+        return request;
+      }
+      string body = await Http.SendEasyedaAsync(MakeRequest, token).ConfigureAwait(false);
+
+      var results = new List<PartInfo>();
+      if (JObject.Parse(body)["result"]?["productList"] is not JArray products) {
+        return results;
+      }
+      foreach (JToken product in products) {
+        try {
+          results.Add(ParseProduct(product));
+        } catch (Exception ex) when (ex is JsonException || ex is InvalidCastException ||
+                                     ex is NullReferenceException) {
+          Log.Debug($"Skipping malformed search result: {ex.Message}");
+        }
+      }
+      return results;
+    }
+
+    /// <summary>Looks up a single LCSC part (e.g. "C25744"). Returns null when not found.</summary>
+    public async Task<PartInfo> GetPartAsync(string lcscCode, CancellationToken token = default) {
+      // Only an exact match: the search also returns other parts whose numbers contain this one
+      // (C1015 finds C101015), and using one of those would give the part the wrong facts.
+      var results = await SearchProductInfoAsync(lcscCode, token).ConfigureAwait(false);
+      return results.FirstOrDefault(r => string.Equals(r.Part, lcscCode, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>Part facts from the JLCPCB parts library listing (same LCSC data as EasyEDA's).</summary>
+    public static PartInfo FromJlcPart(JlcPart part) {
+      var attributes = new Dictionary<string, string>(part.Attributes, StringComparer.OrdinalIgnoreCase);
+      var facts = new PartFacts {
+        LcscCode = part.LcscCode,
+        Mpn = part.Mpn,
+        Manufacturer = part.Manufacturer,
+        Package = part.Package,
+        Category = part.FirstCategory,
+        SubCategory = part.SecondCategory,
+        Description = part.Description ?? "",
+        PartClass = part.IsBasic ? "Basic Part" : part.IsPreferred ? "Preferred Part" : "Extended Part",
+      };
+      foreach (var kvp in attributes) {
+        facts.Attributes[kvp.Key] = kvp.Value;
+      }
+      return new PartInfo {
+        Name = part.Mpn,
+        Part = part.LcscCode,
+        Description = facts.Description,
+        Info = ProductFromAttributes(attributes, facts.Description),
+        Facts = facts,
+        HasSymbol = true,
+        HasFootprint = true,
+        Stock = part.Stock,
+      };
+    }
+
+    private static PartInfo ParseProduct(JToken product) {
+      var deviceInfo = product["device_info"] as JObject;
+      var attributes = AsObject(deviceInfo?["attributes"])?.ToObject<Dictionary<string, string>>() ??
+                       new Dictionary<string, string>();
+      string description = (string)deviceInfo?["Description"] ?? (string)deviceInfo?["description"] ?? "";
+      var tags = AsObject(deviceInfo?["tags"]);
+
+      var facts = new PartFacts {
+        LcscCode = (string)product["number"],
+        Mpn = (string)product["mpn"],
+        Manufacturer = (string)product["manufacturer"],
+        Package = (string)product["package"],
+        Category = (string)tags?["parent_tag"]?["name"],
+        SubCategory = (string)tags?["child_tag"]?["name"],
+        Description = description,
+        PartClass = (string)product["JLCPCB Part Class"],
+      };
+      foreach (var kvp in attributes) {
+        facts.Attributes[kvp.Key] = kvp.Value;
+      }
+      facts.PartClass ??= facts.Attr("JLCPCB Part Class");
+
+      return new PartInfo {
+        Name = facts.Mpn,
+        Part = facts.LcscCode,
+        Description = description,
+        Info = ProductFromAttributes(attributes, description),
+        Facts = facts,
+        HasSymbol = deviceInfo?["symbol_info"] != null,
+        HasFootprint = deviceInfo?["footprint_info"] != null,
+        Has3d = AsObject(deviceInfo?["footprint_info"])?["model_3d"] != null ||
+                attributes.ContainsKey("3D Model"),
+        Stock = ParseInt(product["stock"]),
+      };
+    }
+
+    /// <summary>Some fields arrive as JSON objects and some as JSON-encoded strings.</summary>
+    private static JObject AsObject(JToken token) {
+      if (token is JObject obj) {
+        return obj;
+      }
+      if (token?.Type == JTokenType.String) {
+        string text = (string)token;
+        if (text.TrimStart().StartsWith("{")) {
+          return JObject.Parse(text);
+        }
+      }
+      return null;
+    }
+
+    private static int ParseInt(JToken token) {
+      if (token == null) {
+        return 0;
+      }
+      return int.TryParse(token.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture,
+                          out int value) ? value : 0;
+    }
+  }
 }

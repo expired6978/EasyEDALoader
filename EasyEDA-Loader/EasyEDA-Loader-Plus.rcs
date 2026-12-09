@@ -1,0 +1,73 @@
+PL
+    EasyEDA-Loader-Plus:EasyEDAPlusRun
+    Command='EasyEDA-Loader-Plus:EasyEDAPlusRun'
+    Caption='EasyEDA Loader+'
+    Image=''
+    Shortcut1=''
+    Shortcut2=''
+    Params=''
+    Description='Search JLCPCB/LCSC parts and add them to the library'
+End
+
+PL
+    EasyEDA-Loader-Plus:EasyEDAPlusApplyTemplates
+    Command='EasyEDA-Loader-Plus:EasyEDAPlusApplyTemplates'
+    Caption='EasyEDA Loader+: Apply Symbol Templates'
+    Image=''
+    Shortcut1=''
+    Shortcut2=''
+    Params=''
+    Description='Re-apply the _TEMPLATE_ symbols to parts already in the library'
+End
+
+Insertion _EEP1 TargetID='MNNoDocument_File' RefID0='NoDoc'
+    Link _EEP2 PLID='EasyEDA-Loader-Plus:EasyEDAPlusRun'      End
+End
+
+Insertion _EEP3 TargetID='MNSchematic_File' RefID0='SchDoc_File'
+    Link _EEP4 PLID='EasyEDA-Loader-Plus:EasyEDAPlusRun'      End
+End
+
+Insertion _EEP5 TargetID='MNSchematic_Tools10' RefID0='SchDoc_Tools'
+    Link _EEP6 PLID='EasyEDA-Loader-Plus:EasyEDAPlusRun'      End
+End
+
+Insertion _EEP7 TargetID='MNSchematic_Tools10' RefID0='SchDoc_Tools'
+    Link _EEP8 PLID='EasyEDA-Loader-Plus:EasyEDAPlusApplyTemplates'      End
+End
+
+Insertion _EEP9 TargetID='MNSchematic_SchLibMenu10' RefID0='SchLib_File'
+    Link _EEP10 PLID='EasyEDA-Loader-Plus:EasyEDAPlusRun'      End
+End
+
+Insertion _EEP11 TargetID='MNSchematic_SchLibMenuTools10' RefID0='SchLib_Tools'
+    Link _EEP12 PLID='EasyEDA-Loader-Plus:EasyEDAPlusRun'      End
+End
+
+Insertion _EEP13 TargetID='MNSchematic_SchLibMenuTools10' RefID0='SchLib_Tools'
+    Link _EEP14 PLID='EasyEDA-Loader-Plus:EasyEDAPlusApplyTemplates'      End
+End
+
+Insertion _EEP15 TargetID='MNPCBLib_10' RefID0='PcbLib_File'
+    Link _EEP16 PLID='EasyEDA-Loader-Plus:EasyEDAPlusRun'      End
+End
+
+Insertion _EEP17 TargetID='MNPCBLib_Tools10' RefID0='PcbLib_Tools'
+    Link _EEP18 PLID='EasyEDA-Loader-Plus:EasyEDAPlusRun'      End
+End
+
+Insertion _EEP19 TargetID='MNPCB_File' RefID0='PcbDoc_File'
+    Link _EEP20 PLID='EasyEDA-Loader-Plus:EasyEDAPlusRun'      End
+End
+
+Insertion _EEP21 TargetID='MNPCB_Tools10' RefID0='PcbDoc_Tools'
+    Link _EEP22 PLID='EasyEDA-Loader-Plus:EasyEDAPlusRun'      End
+End
+
+Insertion _EEP23 TargetID='MNSchematicMenu' InsertType='After' RefID0='MNSchematic_Help10'
+    Link _EEP24 PLID='EasyEDA-Loader-Plus:EasyEDAPlusRun'      End
+End
+
+Insertion _EEP25 TargetID='MNPCBMenu' InsertType='After' RefID0='MNPCB_Help10'
+    Link _EEP26 PLID='EasyEDA-Loader-Plus:EasyEDAPlusRun'      End
+End

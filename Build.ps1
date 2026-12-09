@@ -1,113 +1,51 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Builds the EasyEDA-Loader plugin and Standalone app.
+    Builds EasyEDA Loader+ and its one-file installer.
 
-.PARAMETER Configuration
-    Build configuration: Debug or Release (default: Release).
+.DESCRIPTION
+    Needs the .NET 8 SDK (https://dotnet.microsoft.com/download) and Altium Designer installed.
+    Produces dist\EasyEDA-Loader-Plus-Setup.exe. Run that installer to add the plugin to Altium.
 
-.PARAMETER SkipPlugin
-    Skip building the plugin.
-
-.PARAMETER SkipStandalone
-    Skip building the Standalone app.
+.PARAMETER AltiumSystemDir
+    Altium's System folder, used to reference the Altium SDK and DevExpress assemblies.
+    Defaults to the newest C:\Program Files\Altium\AD*\System.
 
 .EXAMPLE
     .\Build.ps1
-    .\Build.ps1 -Configuration Debug
-    .\Build.ps1 -IncludeStandalone
+    .\Build.ps1 -AltiumSystemDir 'D:\Altium\AD26\System'
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Debug','Release')]
-    [string]$Configuration = 'Release',
-
-    [switch]$SkipPlugin,
-    [switch]$IncludeStandalone
+    [string]$AltiumSystemDir
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-. (Join-Path $PSScriptRoot '_Shared.ps1')
-
-$PluginDir     = Join-Path $PSScriptRoot 'EasyEDA-Loader'
-$StandaloneDir = Join-Path $PSScriptRoot 'Standalone'
-$PluginBin     = Join-Path $PluginDir "bin\$Configuration"
-
-# --- Pre-flight checks -------------------------------------------------------
-
-Write-Header "Pre-flight checks"
-
-if (-not $SkipPlugin) {
-    $MSBuild = Find-MSBuild
-    if (-not $MSBuild) {
-        Write-Fail "MSBuild not found. Install Visual Studio or Build Tools, or use -SkipPlugin."
-        exit 1
-    }
-    Write-Ok "MSBuild: $MSBuild"
+if (-not $AltiumSystemDir) {
+    $AltiumSystemDir = Get-ChildItem 'C:\Program Files\Altium' -Directory -Filter 'AD*' -ErrorAction SilentlyContinue |
+        Sort-Object Name -Descending | Select-Object -First 1 |
+        ForEach-Object { Join-Path $_.FullName 'System' }
+}
+if (-not $AltiumSystemDir -or -not (Test-Path (Join-Path $AltiumSystemDir 'Altium.SDK.dll'))) {
+    throw "Altium Designer not found. Pass -AltiumSystemDir '<Altium install>\System'."
+}
+if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
+    throw 'The .NET 8 SDK is required: https://dotnet.microsoft.com/download'
 }
 
-if ($IncludeStandalone) {
-    $dotnet = Get-Command 'dotnet' -ErrorAction SilentlyContinue
-    if (-not $dotnet) {
-        Write-Fail "dotnet CLI not found. Install .NET SDK, or omit -IncludeStandalone."
-        exit 1
-    }
-    Write-Ok "dotnet:  $($dotnet.Source)"
-}
+Write-Host "Using Altium at $AltiumSystemDir" -ForegroundColor Cyan
 
-# --- Build plugin ------------------------------------------------------------
+dotnet build (Join-Path $PSScriptRoot 'EasyEDA-Loader\EasyEDA-Loader.csproj') -c Release -nologo -v minimal "-p:AltiumSystemDir=$AltiumSystemDir"
+if ($LASTEXITCODE -ne 0) { throw 'Plugin build failed.' }
 
-if (-not $SkipPlugin) {
-    Write-Header "Building EasyEDA-Loader plugin ($Configuration)"
+dotnet build (Join-Path $PSScriptRoot 'Installer\Installer.csproj') -c Release -nologo -v minimal
+if ($LASTEXITCODE -ne 0) { throw 'Installer build failed.' }
 
-    # Restore NuGet packages first
-    Invoke-Cmd $MSBuild @(
-        (Join-Path $PluginDir 'EasyEDA-Loader.csproj')
-        '/t:Restore'
-        '/v:minimal'
-        '/nologo'
-    )
+$dist = Join-Path $PSScriptRoot 'dist'
+New-Item -ItemType Directory -Path $dist -Force | Out-Null
+Copy-Item (Join-Path $PSScriptRoot 'Installer\bin\Release\net48\EasyEDA-Loader-Plus-Setup.exe') $dist -Force
 
-    Invoke-Cmd $MSBuild @(
-        (Join-Path $PluginDir 'EasyEDA-Loader.csproj')
-        "/p:Configuration=$Configuration"
-        '/p:Platform=AnyCPU'
-        '/t:Build'
-        '/v:minimal'
-        '/nologo'
-    )
-    Write-Ok "Plugin built -> $PluginBin"
-} else {
-    Write-Header "Plugin build skipped"
-    Write-Info "Using existing output in $PluginBin"
-    if (-not (Test-Path (Join-Path $PluginBin 'EasyEDA-Loader.dll'))) {
-        Write-Fail "Plugin DLL not found in $PluginBin - build the project first."
-        exit 1
-    }
-}
-
-# --- Build Standalone (opt-in) ------------------------------------------------
-
-if ($IncludeStandalone) {
-    Write-Header "Building Standalone ($Configuration)"
-
-    Invoke-Cmd 'dotnet' @(
-        'build'
-        (Join-Path $StandaloneDir 'Standalone.csproj')
-        '-c', $Configuration
-        '--nologo'
-        '-v', 'minimal'
-    )
-    Write-Ok "Standalone built"
-}
-
-# --- Summary -----------------------------------------------------------------
-
-Write-Header "Build complete"
-Write-Host ""
-Write-Host "  Plugin : $PluginBin" -ForegroundColor White
-Write-Host ""
-Write-Info "Run .\Package.ps1 to stage files into the dist\ folder."
-Write-Host ""
+Write-Host ''
+Write-Host "Done: $dist\EasyEDA-Loader-Plus-Setup.exe" -ForegroundColor Green

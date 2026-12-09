@@ -1,3 +1,156 @@
+# EasyEDA Loader+
+
+Search the live JLCPCB / LCSC parts library from inside Altium Designer and add parts – symbol,
+footprint, 3D model and BOM fields – to your own library in one click.
+
+A fork of [EasyEDA Loader](https://github.com/expired6978/EasyEDALoader). It installs
+**alongside** the original: its own menu entry (**EasyEDA Loader+**) and its own libraries in
+`Documents\AltiumEEPlus`, so both can be used side by side.
+
+## Install
+
+Run `EasyEDA-Loader-Plus-Setup.exe`, click **Install** and restart Altium (tested on
+Altium Designer 26). The same installer uninstalls it. The installer is not code-signed, so
+Windows SmartScreen may show "Windows protected your PC" for a downloaded copy; choose
+**More info → Run anyway**.
+
+## Using it
+
+Open **EasyEDA Loader+** from the **File** or **Tools** menu (schematics and PCBs also have an
+**EasyEDA Loader+** menu). The window has five tabs:
+
+| Tab | What it does |
+| --- | --- |
+| **General Search (Part Number/Keyword)** | An LCSC number (`C2040`), a manufacturer part number or a keyword. Paste several LCSC numbers (`C25744 C1525, C2286`) to look them all up at once; they are ticked, ready to add. |
+| **Resistors** | Value (`4k7`, `10k`, `100R`), package, tolerance, minimum power, TCR. |
+| **Capacitors** | Type (ceramic, tantalum, aluminium, polymer), value (`100n`, `4u7`), package, tolerance, minimum voltage, dielectric. |
+| **Inductors & Ferrite Beads** | Type (inductor, power inductor, ferrite bead), value or impedance @ 100 MHz, package, tolerance, minimum current. |
+| **Browse Categories** | The JLCPCB category tree, sorted A–Z with part counts, like jlcpcb.com/parts. Type in the finder ("mosfet", "ldo"), pick a sub-category, then refine by keyword and package. **Load more** fetches the next page. |
+
+**In stock**, **Basic parts only** and **Sort by** (Basic first, stock, price low→high or
+high→low) apply to every tab. Stock and prices are fetched live from JLCPCB on every search.
+Click a row to preview its symbol, footprint and 3D model.
+
+Tick the parts you want and click **Add to library**. Ticked parts stay ticked when you search
+again, so a whole BOM can be collected and added in one go. With **Place in schematic** ticked
+and a schematic open, the last part added follows the cursor, as with the Place button of the
+SCH Library panel.
+
+The import report lists anything that was not added, any part that kept its EasyEDA symbol
+instead of your template (and why), and notes such as a footprint pad that EasyEDA's symbol does
+not connect (often a thermal pad).
+
+## What each part gets
+
+* **A readable name** – Design Item IDs like `CAP_100nF_10%_50V_X7R_0402`,
+  `RES_10k_1%_62.5mW_100ppm_0402`, `SCHOTTKY_40V_3A_SS34_SMA`, `MOSFET_N_30V_5.8A_AO3400A_SOT-23`,
+  so the library sorts by part type and the spec can be read at a glance.
+* **Comment = value** – resistors, capacitors and inductors show `10k`, `100nF`; diodes show
+  their voltage; everything else shows the MPN.
+* **BOM fields** – `Manufacturer`, `Manufacturer Part Number`, `LCSC Part #` and
+  `JLCPCB Part Class`, plus the LCSC attributes. The description is the MPN followed by the full
+  LCSC description.
+* **Footprint and 3D model** – the 3D model is centred on the footprint and seated on the board.
+* **No duplicates** – a part already in the library (same LCSC number) is reused, not added
+  again.
+
+## Symbol templates
+
+The library contains one template symbol per kind of part:
+
+| Template | Used for | Pin names to keep |
+| --- | --- | --- |
+| `_TEMPLATE_RES`, `_TEMPLATE_CAP`, `_TEMPLATE_IND`, `_TEMPLATE_FB` | resistors, non-polarized capacitors, inductors, ferrite beads | `1`, `2` |
+| `_TEMPLATE_CAP_POL` | tantalum, aluminium and polymer capacitors | `+`, `-` |
+| `_TEMPLATE_DIODE`, `_TEMPLATE_SCHOTTKY`, `_TEMPLATE_ZENER`, `_TEMPLATE_TVS`, `_TEMPLATE_LED` | single diodes, unidirectional TVS | `A`, `K` |
+| `_TEMPLATE_NMOS`, `_TEMPLATE_PMOS` | single and dual enhancement MOSFETs | `G`, `D`, `S` |
+
+Redraw a template however you like, but keep its pin *names*: they are how each pin is matched
+to the right pad. Every part of that kind imported afterwards uses your symbol. To update parts
+that are already in the library, run **Tools → EasyEDA Loader+: Apply Symbol Templates**. It
+redraws every templated part, checks each one, and saves the library only if all of them pass.
+
+### How pins are matched
+
+Pins are matched by **name, never by position**. In an EasyEDA symbol each pin's number is the
+footprint pad it connects to, and its name says what it is, so `A`/`K`, `+`/`-` and `G`/`D`/`S`
+are read from it. For a polarized capacitor whose pins are not named, the `+` drawn on the
+symbol must be clearly next to one pin; when pins are named, the drawn `+` must agree with them.
+
+* **One pin, several pads** – a MOSFET drain on pads 5–8 plus the thermal pad becomes one `D`
+  pin connected to pads `5,6,7,8,9` through the footprint model's pin map (as in Altium's Pin
+  Mapping dialog).
+* **Dual MOSFETs** become a two-part symbol (Q1A, Q1B), one channel per part, whether EasyEDA
+  numbers the pins by channel (`G1`, `D1/D2`) or draws the part as two sub-symbols.
+* **N or P channel** comes from the LCSC part data.
+
+A part keeps its own EasyEDA symbol (and the report says why) whenever the template cannot be
+used with certainty, for example:
+
+* pins without a meaningful name, or two pins with the same role (dual and common-cathode
+  diodes, bridge rectifiers, RGB LEDs);
+* Kelvin-source MOSFETs, complementary N+P pairs, depletion-mode MOSFETs, or an unknown channel
+  type;
+* bidirectional TVS diodes, or a TVS whose direction is not stated;
+* a polarized capacitor with no pin names and no unambiguous `+`, or a "non-polarized" capacitor
+  whose symbol shows a polarity;
+* any pin mapping that would put one pad on two different pins of the same part.
+
+## Safety checks
+
+A wrong pin-to-pad connection in a library part would short or open nets on every board that
+uses it, with nothing pointing at the cause. So every part is **read back from Altium and
+checked before it is saved**, and a part that does not match exactly is not added:
+
+* **Same part everywhere** – the LCSC number you picked, the part details and the EasyEDA
+  symbol/footprint must all be for the same part.
+* **Symbol** – it must have exactly EasyEDA's pins, part by part. With a template, each template
+  pin must connect to exactly the pads worked out above, through the pin map. A symbol with no
+  pins, or whose pin numbers disagree with the numbers drawn next to them, is refused.
+* **Footprint** – a footprint with a pad the plugin cannot draw exactly (custom polygon pads, a
+  pad on a non-copper layer) is refused. Every new footprint is read back pad by pad (number and
+  position) and removed again if anything is missing or misplaced. A footprint already in the
+  library is reused only if its pads match this part's; otherwise the part gets its own
+  footprint, `<name>_<LCSC>`.
+
+## Settings
+
+`Documents\AltiumEEPlus\settings.json`:
+
+| Setting | Meaning |
+| --- | --- |
+| `LibraryFolder`, `SchLibName`, `PcbLibName` | Where the libraries are (default `Documents\AltiumEEPlus\EasyEDAPlus.SchLib` / `.PcbLib`). |
+| `UseSymbolTemplates` | `true` to use the templates, `false` to always keep EasyEDA's symbols. |
+| `PlacementMode` | `Cursor` (part follows the cursor) or `Click` (click once to drop it). |
+| `PlaceInSchematic`, `CloseDocumentsAfterAdding`, `WindowMaximized` | Remembered from the window. |
+
+Import problems are logged to `import-errors.log` in the library folder.
+
+## Troubleshooting
+
+* **"EasyEDA (or JLCPCB) is limiting requests"** – both sites refuse requests for about a minute
+  after a burst. Wait a minute and click **Add** (or **Search**) again; parts already downloaded
+  are kept. Adding up to about a dozen parts at a time avoids it.
+* **A symbol shows doubled pins** – a part changed by an older version of Apply Symbol
+  Templates can have two stacked sets of pins. Run **Apply Symbol Templates** again to redraw it.
+* **A part was not added** – the report gives the reason; the details are in
+  `import-errors.log`.
+
+## Tests
+
+`Tests/` holds unit tests of the pin matching and an independent checker that reads a saved
+`.SchLib`/`.PcbLib` and compares every pin-to-pad connection with EasyEDA's data. See
+[Tests/README.md](Tests/README.md).
+
+## Build
+
+Requires the .NET 8 SDK and Altium Designer: run `.\Build.ps1`, which writes
+`dist\EasyEDA-Loader-Plus-Setup.exe`.
+
+---
+
+*Original README below.*
+
 # Motivations / Inspirations
 
 Sourcing parts from JLCPCB can be a bit of a pain when you don't have the footprint, the symbol, or the model. 
