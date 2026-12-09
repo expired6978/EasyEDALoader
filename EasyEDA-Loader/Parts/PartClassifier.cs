@@ -73,6 +73,14 @@ namespace EasyEDA_Loader {
   public static class PartClassifier {
     public const string TemplatePrefix = "_TEMPLATE_";
 
+    /// <summary>
+    /// Depletion-mode MOSFET families. LCSC lists these as plain "N-channel", so they are
+    /// recognised by part number and keep their EasyEDA symbol (the templates are enhancement-mode).
+    /// </summary>
+    private static readonly Regex DepletionMpn = new Regex(
+        @"BSS1(26|29|39|59|69)|BSP1(29|35|49)|DN2[4-6]\d\d|DN3[1-7]\d\d|LND[12]50|CPC3[79]\d\d",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     /// <summary>Every template the plugin creates in a new library.</summary>
     public static readonly TemplateInfo[] Templates = {
       new TemplateInfo { Name = TemplatePrefix + "RES", Kind = PartKind.Resistor },
@@ -394,6 +402,11 @@ namespace EasyEDA_Loader {
             n.Comment = vrwm ?? mpn;
             n.Designator = "D?";
             n.Description = JoinSpace("TVS diode", vrwm, pol, pkg, mpn);
+            // The TVS template is a unidirectional symbol: bidirectional parts, and parts whose
+            // polarity is not stated, keep the EasyEDA symbol.
+            if (dir != "UNI") {
+              n.TemplateName = null;
+            }
             break;
           }
         case PartKind.Diode:
@@ -436,8 +449,13 @@ namespace EasyEDA_Loader {
             n.Designator = "Q?";
             n.Description = f.Description;
             n.Channels = channels?.Length ?? 1;
-            // A complementary pair does not say which channel is N and which is P: no template.
-            n.TemplateName = channels is "N" or "NN" ? TemplateNameFor(kind, "N")
+            // A complementary pair does not say which channel is N and which is P, and the
+            // templates draw enhancement-mode devices: those parts keep the EasyEDA symbol.
+            bool depletion = Regex.IsMatch($"{f.Description} {f.Attr("Type", "FET Type", "Mode")}",
+                                           @"depletion", RegexOptions.IgnoreCase) ||
+                             DepletionMpn.IsMatch(mpn ?? "");
+            n.TemplateName = depletion ? null
+                           : channels is "N" or "NN" ? TemplateNameFor(kind, "N")
                            : channels is "P" or "PP" ? TemplateNameFor(kind, "P") : null;
             break;
           }

@@ -53,8 +53,14 @@ namespace EasyEDA_Loader {
 
     public static void Reset() => System.Threading.Interlocked.Exchange(ref _errorCount, 0);
 
+    /// <summary>Logs a footprint primitive (silkscreen, outline, 3D model) that could not be imported.</summary>
     public static void Error(string context, Exception ex) {
       System.Threading.Interlocked.Increment(ref _errorCount);
+      Write(context, ex);
+    }
+
+    /// <summary>Logs an error that is reported to the user some other way, without counting it.</summary>
+    public static void Write(string context, Exception ex) {
       Log.Debug($"{context}: {ex.Message}");
       Log.AppendRaw($"{context}{Environment.NewLine}{ex}{Environment.NewLine}");
     }

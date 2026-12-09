@@ -299,19 +299,17 @@ namespace EasyEDA_Loader {
       }
     }
 
-    /// <summary>Draws the EasyEDA symbol as a box with pins into an existing component.</summary>
-    static public void DrawSymbol(ISch_Lib schLib, ISch_Component component, SymbolData ee_symbol) {
+    /// <summary>
+    /// Draws one EasyEDA symbol drawing as a box with pins into an existing component, as part
+    /// <paramref name="partId"/> (1 for a single-part symbol).
+    /// </summary>
+    static public void DrawSymbol(ISch_Lib schLib, ISch_Component component, SymbolData ee_symbol, int partId) {
       (var rect, var pins) = SymbolDrawing.LayoutPins(ee_symbol.Shapes);
-      EESCH.CreateRectangle(schLib, component, rect.X1, rect.Height - rect.Y1, rect.X2, rect.Height - rect.Y2);
+      EESCH.CreateRectangle(schLib, component, rect.X1, rect.Height - rect.Y1, rect.X2, rect.Height - rect.Y2, partId);
       foreach (var pin in pins) {
-        EESCH.CreatePin(schLib, component, pin.X, rect.Height - pin.Y, pin.Designator, pin.Name, pin.Orientation, pin.Length, pin.PinType, pin.ShowName, null);
+        EESCH.CreatePin(schLib, component, pin.X, rect.Height - pin.Y, pin.Designator, pin.Name, pin.Orientation,
+                        pin.Length, pin.PinType, pin.ShowName, null, partId);
       }
-    }
-
-    static public void CreateComponent(ISch_Lib schLib, ISch_Component component, string pcbLibraryPath, string package, SymbolData ee_symbol) {
-      DrawSymbol(schLib, component, ee_symbol);
-      EESCH.AssignFootprint(component, pcbLibraryPath, package, "");
-      schLib.AddSchComponent(component);
     }
   }
 }

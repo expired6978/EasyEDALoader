@@ -260,8 +260,8 @@ namespace EasyEDA_Loader {
     // ---------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// The category tree, popular categories first as on jlcpcb.com. Cached for the session and on
-    /// disk for a day so the browser opens instantly.
+    /// The category tree, alphabetical at every level. Cached for the session and on disk for a
+    /// day so the browser opens instantly.
     /// </summary>
     public async Task<List<JlcCategory>> GetCategoriesAsync(CancellationToken token) {
       if (_categories != null) {
@@ -318,7 +318,7 @@ namespace EasyEDA_Loader {
         }
         result.Add(category);
       }
-      return result.OrderByDescending(c => c.Popular).ToList();
+      return result.OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -428,16 +428,29 @@ namespace EasyEDA_Loader {
     // HTTP
     // ---------------------------------------------------------------------------------------------
 
+    // JLCPCB answers 429 (too many requests) to a quick burst; such a request is retried briefly.
+    private static readonly int[] JlcRetryDelaysMs = { 1500, 4000, 10000 };
+
     private static async Task<JObject> PostAsync(JObject body, CancellationToken token) {
-      using var request = new HttpRequestMessage(HttpMethod.Post, SearchUrl) {
-        Content = new StringContent(body.ToString(Formatting.None), Encoding.UTF8, "application/json"),
-      };
-      request.Headers.Add("Origin", "https://jlcpcb.com");
-      request.Headers.Add("Referer", "https://jlcpcb.com/parts");
-      Log.Debug($"POST {SearchUrl} {body.ToString(Formatting.None)}");
-      using var response = await Http.Client.SendAsync(request, token).ConfigureAwait(false);
-      response.EnsureSuccessStatusCode();
-      return JObject.Parse(await response.Content.ReadAsStringAsync(token).ConfigureAwait(false));
+      for (int attempt = 0; ; ++attempt) {
+        using var request = new HttpRequestMessage(HttpMethod.Post, SearchUrl) {
+          Content = new StringContent(body.ToString(Formatting.None), Encoding.UTF8, "application/json"),
+        };
+        request.Headers.Add("Origin", "https://jlcpcb.com");
+        request.Headers.Add("Referer", "https://jlcpcb.com/parts");
+        Log.Debug($"POST {SearchUrl} {body.ToString(Formatting.None)}");
+        using var response = await Http.Client.SendAsync(request, token).ConfigureAwait(false);
+        if ((int)response.StatusCode == 429 && attempt < JlcRetryDelaysMs.Length) {
+          await Task.Delay(JlcRetryDelaysMs[attempt], token).ConfigureAwait(false);
+          continue;
+        }
+        if ((int)response.StatusCode == 429) {
+          throw new InvalidOperationException(
+              "JLCPCB is limiting requests right now (too many in a short time). Wait a minute and try again.");
+        }
+        response.EnsureSuccessStatusCode();
+        return JObject.Parse(await response.Content.ReadAsStringAsync(token).ConfigureAwait(false));
+      }
     }
 
     private static JlcPart Parse(JToken item) {

@@ -74,6 +74,10 @@ namespace EasyEDA_Loader {
       return EDP.Utils.MMsToCoord(value);
     }
 
+    public static double CoordToMm(int value) {
+      return EDP.Utils.CoordToMMs(value);
+    }
+
     public static int MilsToCoord(double value) {
       return EDP.Utils.MilsToCoord(value);
     }

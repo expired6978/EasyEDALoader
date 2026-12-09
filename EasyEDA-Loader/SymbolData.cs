@@ -56,6 +56,9 @@ namespace EasyEDA_Loader {
     [JsonProperty("package")]
     public string Package { get; set; }
 
+    [JsonProperty("subpart_no")]
+    public string SubpartNo { get; set; }
+
     [JsonProperty("Contributor")]
     public string Contributor { get; set; }
 

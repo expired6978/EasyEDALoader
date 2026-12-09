@@ -55,7 +55,9 @@ namespace EasyEDA_Loader {
       public int Color { get; set; } = 0;
     }
 
-    public static ISch_Pin CreatePin(ISch_Lib schLib, ISch_Component c, double x, double y, string designator, string name, TRotationBy90 orientation, double length, TPinElectrical pinType, bool showName, FontInfo fontInfo) {
+    /// <param name="partId">The part the pin belongs to: always explicit, never the library's
+    /// currently displayed part, which may be part B of some other component.</param>
+    public static ISch_Pin CreatePin(ISch_Lib schLib, ISch_Component c, double x, double y, string designator, string name, TRotationBy90 orientation, double length, TPinElectrical pinType, bool showName, FontInfo fontInfo, int partId = 1) {
       var schPin = AltiumApi.GlobalVars.SCHServer.SchObjectFactory(SCH.TObjectId.ePin, SCH.TObjectCreationMode.eCreate_Default) as ISch_Pin;
       if (schPin == null) {
         return null;
@@ -72,8 +74,8 @@ namespace EasyEDA_Loader {
       schPin.SetState_Name(name);
       schPin.SetState_Electrical(pinType);
       schPin.SetState_ShowName(showName);
-      schPin.SetState_OwnerPartId(schLib.GetState_CurrentSchComponentPartId());
-      schPin.SetState_OwnerPartDisplayMode(schLib.GetState_CurrentSchComponentDisplayMode());
+      schPin.SetState_OwnerPartId(partId);
+      schPin.SetState_OwnerPartDisplayMode(0);
 
       if (fontInfo != null) {
         int fontId = AltiumApi.GlobalVars.SCHServer.GetState_FontManager().GetFontID(fontInfo.Size, fontInfo.Rotation, fontInfo.Underline, fontInfo.Italic, fontInfo.Bold, fontInfo.Strikout, fontInfo.Name);
@@ -99,7 +101,7 @@ namespace EasyEDA_Loader {
       return CreatePin(schLib, c, x, y, designator, name, TRotationBy90.eRotate270, length, pinType, showName, fontInfo);
     }
 
-    public static void CreateRectangle(ISch_Lib schLib, ISch_Component c, double x1, double y1, double x2, double y2) {
+    public static void CreateRectangle(ISch_Lib schLib, ISch_Component c, double x1, double y1, double x2, double y2, int partId = 1) {
       var rect = AltiumApi.GlobalVars.SCHServer.SchObjectFactory(SCH.TObjectId.eRectangle, SCH.TObjectCreationMode.eCreate_Default) as ISch_Rectangle;
       if (rect == null) {
         return;
@@ -118,12 +120,12 @@ namespace EasyEDA_Loader {
       rect.SetState_Color(RGB(128, 0, 0));
       rect.SetState_AreaColor(RGB(255, 255, 176));
       rect.SetState_IsSolid(true);
-      rect.SetState_OwnerPartId(schLib.GetState_CurrentSchComponentPartId());
-      rect.SetState_OwnerPartDisplayMode(schLib.GetState_CurrentSchComponentDisplayMode());
+      rect.SetState_OwnerPartId(partId);
+      rect.SetState_OwnerPartDisplayMode(0);
       c.AddSchObject(rect);
     }
 
-    public static void CreateLine(ISch_Lib schLib, ISch_Component c, double x1, double y1, double x2, double y2) {
+    public static void CreateLine(ISch_Lib schLib, ISch_Component c, double x1, double y1, double x2, double y2, int partId = 1) {
       var line = AltiumApi.GlobalVars.SCHServer.SchObjectFactory(SCH.TObjectId.eLine, SCH.TObjectCreationMode.eCreate_Default) as ISch_Line;
       if (line == null) {
         return;
@@ -139,8 +141,8 @@ namespace EasyEDA_Loader {
         Y = AltiumApi.MilsToCoord(y2)
       });
       line.SetState_Color(0);
-      line.SetState_OwnerPartId(schLib.GetState_CurrentSchComponentPartId());
-      line.SetState_OwnerPartDisplayMode(schLib.GetState_CurrentSchComponentDisplayMode());
+      line.SetState_OwnerPartId(partId);
+      line.SetState_OwnerPartDisplayMode(0);
       c.AddSchObject(line);
     }
 

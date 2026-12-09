@@ -10,6 +10,8 @@ using SCH;
 namespace EasyEDA_Loader {
   /// <summary>A part chosen in the dialog, with everything needed to import it.</summary>
   public class ComponentSelection {
+    /// <summary>The LCSC number the user picked; every piece of downloaded data must agree with it.</summary>
+    public string RequestedLcsc { get; set; }
     public EasyedaApi.PartInfo PartInfo { get; set; }
     public Root Root { get; set; }
     public bool Include3dModel { get; set; }
@@ -68,6 +70,12 @@ namespace EasyEDA_Loader {
         string label = selection.PartInfo?.Part ?? "?";
         try {
           var facts = selection.PartInfo?.Facts ?? FactsFromSymbol(selection.Root);
+          // The facts (name, BOM fields) and the symbol/footprint come from different requests:
+          // they must describe the same part, or the library would list one part with another's pins.
+          string mismatch = IdentityProblem(selection, facts);
+          if (mismatch != null) {
+            throw new InvalidOperationException(mismatch);
+          }
           var naming = PartClassifier.Name(facts);
 
           // Reuse a part that was imported before instead of creating a duplicate.
@@ -83,13 +91,15 @@ namespace EasyEDA_Loader {
 
           if (selection.IncludeFootprint && eeFootprint != null && footprintName != null) {
             client.ShowDocument(pcbDocument);
-            pcbChanged |= CreateFootprintIfMissing(pcbLib, eeFootprint, footprintName, root.PackageDetail.Title,
-                                                   selection.Include3dModel, cancel.Token);
+            footprintName = CreateFootprintIfMissing(pcbLib, eeFootprint, footprintName, root.PackageDetail.Title,
+                                                     selection.Include3dModel, facts.LcscCode, summary,
+                                                     cancel.Token, out bool made);
+            pcbChanged |= made;
           }
 
           client.ShowDocument(schDocument);
           string libRef = UniqueLibReference(schLib, naming.DesignItemId, facts.LcscCode);
-          CreateSymbol(schLib, selection, facts, naming, libRef, footprintName, summary);
+          CreateSymbol(schLib, selection, facts, naming, libRef, footprintName, summary, allowTemplate: true);
           schChanged = true;
           if (facts.LcscCode != null) {
             byLcsc[facts.LcscCode] = libRef;
@@ -97,7 +107,7 @@ namespace EasyEDA_Loader {
           summary.Added.Add($"{facts.LcscCode} → {libRef}");
           summary.LastLibReference = libRef;
         } catch (Exception ex) {
-          ImportLog.Error($"Import of {label}", ex);
+          ImportLog.Write($"Import of {label}", ex);
           summary.Failed.Add($"{label}: {ex.Message}");
         }
       }
@@ -141,15 +151,50 @@ namespace EasyEDA_Loader {
     // Footprints
     // ---------------------------------------------------------------------------------------------
 
-    private bool CreateFootprintIfMissing(IPCB_Library pcbLib, FootprintData eeFootprint, string name,
-                                          string description, bool include3d, CancellationToken token) {
-      if (pcbLib.GetComponentByName(name) != null) {
-        return false;
+    /// <summary>
+    /// Makes sure the library has the footprint, exactly as EasyEDA's: every pad present, with its
+    /// number, in its place. Returns the name of the footprint to use. A footprint already in the
+    /// library under the same name is reused only if its pads match; otherwise a new one named
+    /// after the part is made. Throws when the footprint cannot be made exactly.
+    /// </summary>
+    private string CreateFootprintIfMissing(IPCB_Library pcbLib, FootprintData eeFootprint, string name,
+                                            string description, bool include3d, string lcsc,
+                                            ImportSummary summary, CancellationToken token, out bool changed) {
+      changed = false;
+      string unsupported = FootprintCheck.UnsupportedPad(eeFootprint);
+      if (unsupported != null) {
+        throw new InvalidOperationException($"Footprint {name}: {unsupported}. The part was not imported.");
       }
+      var reference = new EeFootprintContext { Box = eeFootprint.BoundingBox, Layers = eeFootprint.Layers };
+      reference.UseFootprintOrigin(eeFootprint);
+      var expected = FootprintCheck.Expected(eeFootprint, reference);
+
+      var existing = pcbLib.GetComponentByName(name);
+      if (existing != null) {
+        string difference = FootprintCheck.Compare(expected, FootprintCheck.Actual(existing), sizes: true);
+        if (difference == null) {
+          return name;
+        }
+        // Same name, different pads: never reuse it for this part.
+        string own = $"{name}_{lcsc}";
+        Log.Warn($"Footprint {name} in the library differs from {lcsc}'s ({difference}); using {own}");
+        summary.Notes.Add($"{lcsc}: the library's footprint {name} differs from this part's, so it gets its own footprint {own}");
+        name = own;
+        existing = pcbLib.GetComponentByName(name);
+        if (existing != null) {
+          if (FootprintCheck.Compare(expected, FootprintCheck.Actual(existing), sizes: true) == null) {
+            return name;
+          }
+          throw new InvalidOperationException(
+              $"Footprint {name} in the library differs from EasyEDA's. The part was not imported.");
+        }
+      }
+
       var libComp = EEPCB.CreateFootprintInLib(name, description);
       if (libComp == null) {
-        return false;
+        throw new InvalidOperationException($"Altium could not create footprint {name}.");
       }
+      name = libComp.GetState_Pattern();
 
       var model = include3d ? eeFootprint.GetModel() : null;
       var server = AltiumApi.GlobalVars.PCBServer;
@@ -172,7 +217,16 @@ namespace EasyEDA_Loader {
       } finally {
         server.PostProcess();
       }
-      return true;
+      changed = true;
+
+      // Read the pads back: a pad that failed to be created must not leave a footprint behind.
+      string problem = FootprintCheck.Compare(expected, FootprintCheck.Actual(libComp), sizes: false);
+      if (problem != null) {
+        pcbLib.RemoveComponent(ref libComp);
+        throw new InvalidOperationException(
+            $"Footprint {name} did not come out like EasyEDA's ({problem}). The part was not imported.");
+      }
+      return name;
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -181,8 +235,10 @@ namespace EasyEDA_Loader {
 
     private void CreateSymbol(ISch_Lib schLib, ComponentSelection selection, PartFacts facts,
                               PartNaming naming, string libRef, string footprintName,
-                              ImportSummary summary) {
+                              ImportSummary summary, bool allowTemplate) {
       var eeSymbol = selection.Root.Component.Symbol;
+      // Throws (and the part is not imported) when the EasyEDA symbol has no pins.
+      var parts = SymbolParts.Of(selection.Root.Component);
       string designator = naming.Designator ?? eeSymbol?.Head?.Parameters?.Pre ?? "U?";
       string description = PartClassifier.FullDescription(facts, selection.PartInfo?.Description);
 
@@ -193,11 +249,23 @@ namespace EasyEDA_Loader {
 
       // Graphics: the user's template when one applies, otherwise the EasyEDA symbol.
       PinAssignment assignment = null;
-      if (_settings.UseSymbolTemplates && naming.TemplateName != null) {
-        assignment = TryApplyTemplate(schLib, component, naming, selection, facts.LcscCode, summary);
+      int graphicsCount = 0;
+      if (allowTemplate && _settings.UseSymbolTemplates && naming.TemplateName != null) {
+        assignment = TryApplyTemplate(schLib, component, naming, selection, facts.LcscCode, summary,
+                                      out graphicsCount, out bool failedMidway);
+        if (failedMidway) {
+          // Never mix a half-applied template with the EasyEDA symbol: start again.
+          CreateSymbol(schLib, selection, facts, naming, libRef, footprintName, summary, allowTemplate: false);
+          return;
+        }
       }
-      if (assignment == null && eeSymbol != null) {
-        SymbolDrawing.DrawSymbol(schLib, component, eeSymbol);
+      if (assignment == null) {
+        if (parts.Count > 1) {
+          component.SetState_PartCountNoPart0(parts.Count);
+        }
+        for (int i = 0; i < parts.Count; ++i) {
+          SymbolDrawing.DrawSymbol(schLib, component, parts[i], i + 1);
+        }
       }
 
       // Comment shows the value for passives and the MPN for everything else.
@@ -223,11 +291,36 @@ namespace EasyEDA_Loader {
         }
       }
 
+      bool stacked = false;
       if (footprintName != null) {
         EESCH.AssignFootprint(component, _settings.PcbLibPath, footprintName, "");
         if (assignment != null && PadMapping.Apply(component, assignment) == PadMapping.Method.StackedPins) {
+          stacked = true;
           summary.Notes.Add($"{facts.LcscCode}: pins with several pads use stacked pins");
         }
+      }
+
+      // Read the part back and check every pin against the pads it must connect. A templated part
+      // that differs is rebuilt from the EasyEDA symbol; an EasyEDA symbol that differs is refused.
+      if (assignment == null) {
+        string problem = TemplateVerifier.CheckDrawn(component, parts, footprintName != null);
+        if (problem != null) {
+          throw new InvalidOperationException($"The symbol did not come out as EasyEDA's ({problem}); not imported.");
+        }
+        string padNote = TemplateVerifier.FootprintNote(parts, selection.Root.Component.PackageDetail?.Footprint);
+        if (padNote != null) {
+          summary.Notes.Add($"{facts.LcscCode}: {padNote}");
+        }
+      } else {
+        string problem = footprintName == null ? "the part has no footprint"
+                                               : TemplateVerifier.Check(component, assignment, graphicsCount, stacked);
+        if (problem != null) {
+          Log.Warn($"{facts.LcscCode}: template self-check failed: {problem}");
+          summary.TemplateSkipped.Add($"{facts.LcscCode}: self-check failed ({problem})");
+          CreateSymbol(schLib, selection, facts, naming, libRef, footprintName, summary, allowTemplate: false);
+          return;
+        }
+        Log.Info($"{facts.LcscCode}: template {naming.TemplateName} verified, pin map {assignment.Format()}");
       }
       schLib.AddSchComponent(component);
       schLib.SetState_Current_SchComponent(component);
@@ -239,13 +332,16 @@ namespace EasyEDA_Loader {
     /// </summary>
     private static PinAssignment TryApplyTemplate(ISch_Lib schLib, ISch_Component component, PartNaming naming,
                                                   ComponentSelection selection, string lcsc,
-                                                  ImportSummary summary) {
+                                                  ImportSummary summary, out int graphicsCount,
+                                                  out bool failedMidway) {
+      graphicsCount = 0;
+      failedMidway = false;
       var template = schLib.GetState_SchComponentByLibRef(naming.TemplateName);
       if (template == null) {
         return null;
       }
       var root = selection.Root.Component;
-      var result = PinAssigner.Build(naming, root.Symbol, root.PackageDetail?.Footprint);
+      var result = PinAssigner.Build(naming, SymbolParts.Of(root), root.PackageDetail?.Footprint);
       if (result.Assignment == null) {
         summary.TemplateSkipped.Add($"{lcsc}: {result.Problem}");
         return null;
@@ -254,14 +350,14 @@ namespace EasyEDA_Loader {
         summary.Notes.Add($"{lcsc}: {result.Problem}");
       }
       try {
-        SymbolTemplates.Apply(template, component, result.Assignment);
+        graphicsCount = SymbolTemplates.Apply(template, component, result.Assignment);
       } catch (Exception ex) {
-        // Fall back to the EasyEDA symbol rather than losing the part.
+        // The caller starts again from a fresh component with the EasyEDA symbol.
         if (ex is not InvalidOperationException) {
-          ImportLog.Error($"Template {naming.TemplateName} for {lcsc}", ex);
+          ImportLog.Write($"Template {naming.TemplateName} for {lcsc}", ex);
         }
         summary.TemplateSkipped.Add($"{lcsc}: {ex.Message}");
-        SymbolTemplates.ClearGraphics(component);
+        failedMidway = true;
         return null;
       }
       EESCH.AddParameter(component, SymbolTemplates.TemplateParameter, naming.TemplateName);
@@ -300,7 +396,8 @@ namespace EasyEDA_Loader {
       ISch_Iterator iterator = lib.SchLibIterator_Create();
       try {
         for (var obj = iterator.FirstSchObject(); obj != null; obj = iterator.NextSchObject()) {
-          if (obj is ISch_Component component) {
+          // The SDK's wrappers accept any interface cast, so the object type is checked instead.
+          if (obj.GetState_ObjectId() == SCH.TObjectId.eSchComponent && obj is ISch_Component component) {
             list.Add(component);
           }
         }
@@ -308,6 +405,31 @@ namespace EasyEDA_Loader {
         lib.SchIterator_Destroy(ref iterator);
       }
       return list;
+    }
+
+    /// <summary>
+    /// The LCSC numbers of the requested part, its facts and its EasyEDA symbol must all agree.
+    /// Returns a message for the user when they do not.
+    /// </summary>
+    internal static string IdentityProblem(ComponentSelection selection, PartFacts facts) {
+      var root = selection.Root?.Component;
+      var sources = new (string what, string code)[] {
+        ("requested", selection.RequestedLcsc),
+        ("part details", facts?.LcscCode),
+        ("EasyEDA part", root?.Lcsc?.Number),
+        ("EasyEDA symbol", root?.Symbol?.Head?.Parameters?.SupplierPart),
+      }.Where(s => !string.IsNullOrWhiteSpace(s.code)).Select(s => (s.what, code: s.code.Trim())).ToList();
+      if (sources.Count == 0) {
+        return "The part has no LCSC number, so it cannot be checked; not imported.";
+      }
+      if (sources.Select(s => s.code.ToUpperInvariant()).Distinct().Count() > 1) {
+        return "The downloaded data is for different parts (" +
+               string.Join(", ", sources.Select(s => $"{s.what} {s.code}")) + "); not imported.";
+      }
+      if (facts != null && string.IsNullOrWhiteSpace(facts.LcscCode)) {
+        facts.LcscCode = sources[0].code;
+      }
+      return null;
     }
 
     /// <summary>Fallback facts when only the symbol JSON is available.</summary>
@@ -330,19 +452,39 @@ namespace EasyEDA_Loader {
     /// Re-applies the current templates to every part that was created from one. Returns the
     /// number of parts updated.
     /// </summary>
-    public int ReapplyTemplates() {
+    /// <summary>What "Apply Symbol Templates" did.</summary>
+    public sealed class ReapplyResult {
+      public int Updated { get; set; }
+      public List<string> Skipped { get; } = new List<string>();
+      public List<string> Failed { get; } = new List<string>();
+    }
+
+    /// <summary>
+    /// Re-applies every part's template. Each part is verified afterwards; if any part fails the
+    /// check the library is not saved, so the copy on disk stays as it was.
+    /// </summary>
+    public ReapplyResult ReapplyTemplates() {
+      var result = new ReapplyResult();
       var client = AltiumApi.GlobalVars.Client;
       var schDocument = client.OpenDocument("SchLib", _settings.SchLibPath);
       client.ShowDocument(schDocument);
       var schLib = EESCH.GetCurrentSchLibrary();
       if (schLib == null) {
-        return 0;
+        return result;
       }
       SymbolTemplates.EnsureTemplates(schLib);
 
+      // Altium does not let the component shown in the library editor lose its primitives, so a
+      // template (which is only read) is shown while the parts are rebuilt.
+      var all = LibraryComponents(schLib);
+      var shown = all.FirstOrDefault(c => (c.GetState_LibReference() ?? "").StartsWith("_TEMPLATE_", StringComparison.Ordinal));
+      if (shown != null) {
+        schLib.SetState_Current_SchComponent(shown);
+      }
+
       var templates = new Dictionary<string, ISch_Component>(StringComparer.OrdinalIgnoreCase);
-      int updated = 0;
-      foreach (var component in LibraryComponents(schLib)) {
+      foreach (var component in all) {
+        string name = component.GetState_LibReference();
         string templateName = component.GetState_SchParameterByName(SymbolTemplates.TemplateParameter)?.GetState_Text();
         string pinMapText = component.GetState_SchParameterByName(SymbolTemplates.PinMapParameter)?.GetState_Text();
         if (string.IsNullOrEmpty(templateName) || string.IsNullOrEmpty(pinMapText)) {
@@ -353,23 +495,42 @@ namespace EasyEDA_Loader {
           templates[templateName] = template;
         }
         if (template == null) {
+          result.Skipped.Add($"{name}: template {templateName} is missing");
           continue;
         }
         var assignment = PinAssignment.Parse(pinMapText);
-        try {
-          SymbolTemplates.Apply(template, component, assignment);
-        } catch (InvalidOperationException ex) {
-          Log.Warn($"{component.GetState_LibReference()}: {ex.Message}");
+        string conflict = assignment.Conflict();
+        if (conflict != null) {
+          result.Skipped.Add($"{name}: stored pin map is unsafe ({conflict})");
           continue;
         }
-        PadMapping.Apply(component, assignment);
-        updated++;
+        int graphicsCount;
+        try {
+          graphicsCount = SymbolTemplates.Apply(template, component, assignment);
+        } catch (InvalidOperationException ex) {
+          // A template whose pins do not match is refused before anything changes; any other
+          // failure leaves the part half-changed, so the library must not be saved.
+          if (ex.Message.StartsWith("template ", StringComparison.Ordinal)) {
+            result.Skipped.Add($"{name}: {ex.Message}");
+          } else {
+            result.Failed.Add($"{name}: {ex.Message}");
+          }
+          continue;
+        }
+        bool stacked = PadMapping.Apply(component, assignment) == PadMapping.Method.StackedPins;
+        string problem = TemplateVerifier.Check(component, assignment, graphicsCount, stacked);
+        if (problem != null) {
+          Log.Warn($"{name}: template self-check failed after re-applying: {problem}");
+          result.Failed.Add($"{name}: {problem}");
+          continue;
+        }
+        result.Updated++;
       }
-      if (updated > 0) {
-        schLib.GraphicallyInvalidate();
+      schLib.GraphicallyInvalidate();
+      if (result.Updated > 0 && result.Failed.Count == 0) {
         schDocument.DoFileSave("SchLib");
       }
-      return updated;
+      return result;
     }
   }
 }

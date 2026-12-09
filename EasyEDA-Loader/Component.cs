@@ -122,6 +122,13 @@ namespace EasyEDA_Loader {
     [JsonProperty("dataStr")]
     public SymbolData Symbol { get; set; }
 
+    /// <summary>
+    /// The parts of a multi-part EasyEDA symbol (a dual MOSFET drawn as two symbols, for example).
+    /// When present, the main <see cref="Symbol"/> is usually an empty shell without pins.
+    /// </summary>
+    [JsonProperty("subparts")]
+    public List<SubPart> SubParts { get; set; }
+
     [JsonProperty("datastrid")]
     public string Datastrid { get; set; }
 
@@ -142,6 +149,17 @@ namespace EasyEDA_Loader {
 
     [JsonProperty("packageDetail")]
     public PackageDetail PackageDetail { get; set; }
+  }
+
+  public class SubPart {
+    [JsonProperty("uuid")]
+    public string Uuid { get; set; }
+
+    [JsonProperty("title")]
+    public string Title { get; set; }
+
+    [JsonProperty("dataStr")]
+    public SymbolData Symbol { get; set; }
   }
 
   public class Root {

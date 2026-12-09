@@ -20,6 +20,48 @@ namespace EasyEDA_Loader {
 
     public static readonly HttpClient Client = Create();
 
+    // EasyEDA starts answering with an HTML error page when it gets many requests at once, so
+    // requests to it go through this gate (at most three at a time) and are retried with back-off.
+    // EasyEDA refuses requests for about a minute after a burst of 20-30, so requests go out two at
+    // a time and a refused one is retried for a little over a minute before giving up.
+    private static readonly SemaphoreSlim EasyedaGate = new SemaphoreSlim(2);
+    private static readonly int[] RetryDelaysMs = { 3000, 8000, 20000, 40000 };
+
+    /// <summary>
+    /// Sends a request to EasyEDA, retrying while it reports that it is busy (HTTP 429/403/5xx or
+    /// an HTML page instead of JSON). <paramref name="makeRequest"/> builds a fresh request per try.
+    /// </summary>
+    public static async Task<string> SendEasyedaAsync(Func<HttpRequestMessage> makeRequest, CancellationToken token) {
+      for (int attempt = 0; ; ++attempt) {
+        string body = null;
+        bool busy;
+        await EasyedaGate.WaitAsync(token).ConfigureAwait(false);
+        try {
+          using var request = makeRequest();
+          Log.Debug($"{request.Method} {request.RequestUri}");
+          using var response = await Client.SendAsync(request, token).ConfigureAwait(false);
+          int status = (int)response.StatusCode;
+          busy = status == 429 || status == 403 || status >= 500;
+          if (!busy) {
+            response.EnsureSuccessStatusCode();
+            body = await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
+            busy = body.TrimStart().StartsWith("<", StringComparison.Ordinal);
+          }
+        } finally {
+          EasyedaGate.Release();
+        }
+        if (!busy) {
+          return body;
+        }
+        if (attempt >= RetryDelaysMs.Length) {
+          throw new InvalidOperationException(
+              "EasyEDA is limiting requests right now (too many in a short time). Wait a minute and try again.");
+        }
+        Log.Warn($"EasyEDA busy, retrying in {RetryDelaysMs[attempt] / 1000} s");
+        await Task.Delay(RetryDelaysMs[attempt], token).ConfigureAwait(false);
+      }
+    }
+
     private static HttpClient Create() {
       var client = new HttpClient(new HttpClientHandler {
         AutomaticDecompression = System.Net.DecompressionMethods.GZip |
@@ -43,10 +85,8 @@ namespace EasyEDA_Loader {
     public async Task<Root> GetComponentJsonAsync(string lcscId, CancellationToken token) {
       string url = $"https://easyeda.com/api/products/{Uri.EscapeDataString(lcscId)}/components" +
                    $"?version={EditorVersion}";
-      Log.Debug($"GET {url}");
-      using var response = await Http.Client.GetAsync(url, token).ConfigureAwait(false);
-      response.EnsureSuccessStatusCode();
-      string content = await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
+      string content = await Http.SendEasyedaAsync(() => new HttpRequestMessage(HttpMethod.Get, url), token)
+          .ConfigureAwait(false);
       return JsonConvert.DeserializeObject<Root>(content);
     }
 
@@ -128,18 +168,17 @@ namespace EasyEDA_Loader {
                                                              CancellationToken token = default) {
       // The server reads the part number from the query string and ignores the JSON body.
       string url = $"{ProSite}/api/v2/eda/product/search?keyword={Uri.EscapeDataString(keyword)}";
-      using var request = new HttpRequestMessage(HttpMethod.Post, url) {
-        Content = new StringContent(JsonConvert.SerializeObject(new { codes = keyword }),
-                                    Encoding.UTF8, "application/json"),
-      };
-      request.Headers.Add("Referer", $"{ProSite}/editor");
-      request.Headers.Add("Origin", ProSite);
-      request.Headers.Add("X-Requested-With", "XMLHttpRequest");
-
-      Log.Debug($"POST {url}");
-      using var response = await Http.Client.SendAsync(request, token).ConfigureAwait(false);
-      response.EnsureSuccessStatusCode();
-      string body = await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
+      HttpRequestMessage MakeRequest() {
+        var request = new HttpRequestMessage(HttpMethod.Post, url) {
+          Content = new StringContent(JsonConvert.SerializeObject(new { codes = keyword }),
+                                      Encoding.UTF8, "application/json"),
+        };
+        request.Headers.Add("Referer", $"{ProSite}/editor");
+        request.Headers.Add("Origin", ProSite);
+        request.Headers.Add("X-Requested-With", "XMLHttpRequest");
+        return request;
+      }
+      string body = await Http.SendEasyedaAsync(MakeRequest, token).ConfigureAwait(false);
 
       var results = new List<PartInfo>();
       if (JObject.Parse(body)["result"]?["productList"] is not JArray products) {
@@ -158,10 +197,38 @@ namespace EasyEDA_Loader {
 
     /// <summary>Looks up a single LCSC part (e.g. "C25744"). Returns null when not found.</summary>
     public async Task<PartInfo> GetPartAsync(string lcscCode, CancellationToken token = default) {
+      // Only an exact match: the search also returns other parts whose numbers contain this one
+      // (C1015 finds C101015), and using one of those would give the part the wrong facts.
       var results = await SearchProductInfoAsync(lcscCode, token).ConfigureAwait(false);
-      return results.FirstOrDefault(r => string.Equals(r.Part, lcscCode,
-                                                       StringComparison.OrdinalIgnoreCase)) ??
-             results.FirstOrDefault();
+      return results.FirstOrDefault(r => string.Equals(r.Part, lcscCode, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>Part facts from the JLCPCB parts library listing (same LCSC data as EasyEDA's).</summary>
+    public static PartInfo FromJlcPart(JlcPart part) {
+      var attributes = new Dictionary<string, string>(part.Attributes, StringComparer.OrdinalIgnoreCase);
+      var facts = new PartFacts {
+        LcscCode = part.LcscCode,
+        Mpn = part.Mpn,
+        Manufacturer = part.Manufacturer,
+        Package = part.Package,
+        Category = part.FirstCategory,
+        SubCategory = part.SecondCategory,
+        Description = part.Description ?? "",
+        PartClass = part.IsBasic ? "Basic Part" : part.IsPreferred ? "Preferred Part" : "Extended Part",
+      };
+      foreach (var kvp in attributes) {
+        facts.Attributes[kvp.Key] = kvp.Value;
+      }
+      return new PartInfo {
+        Name = part.Mpn,
+        Part = part.LcscCode,
+        Description = facts.Description,
+        Info = ProductFromAttributes(attributes, facts.Description),
+        Facts = facts,
+        HasSymbol = true,
+        HasFootprint = true,
+        Stock = part.Stock,
+      };
     }
 
     private static PartInfo ParseProduct(JToken product) {

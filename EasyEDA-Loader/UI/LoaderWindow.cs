@@ -55,7 +55,7 @@ namespace EasyEDA_Loader {
     private readonly ComboBoxEdit _sort = Combo(SortLabels, 150);
 
     // General search
-    private readonly TextEdit _keywordBox = new TextEdit { Height = 24, NullText = "LCSC number (C2040), manufacturer part number or keyword" };
+    private readonly TextEdit _keywordBox = new TextEdit { Height = 24, NullText = "LCSC number (C2040), several LCSC numbers (C2040, C25744), manufacturer part number or keyword" };
 
     // Resistors
     private readonly TextEdit _resValue = ValueBox("10k");
@@ -132,6 +132,9 @@ namespace EasyEDA_Loader {
       public PassiveFamily? Family { get; set; }
       public bool Live { get; set; } = true;
       public string ExactCode { get; set; }
+      /// <summary>A list of LCSC numbers was searched: these rows are all ticked.</summary>
+      public bool TickAll { get; set; }
+      public string Note { get; set; }
     }
 
     /// <summary>The parts chosen for import, populated when the dialog closes with OK.</summary>
@@ -495,9 +498,17 @@ namespace EasyEDA_Loader {
         if (exact != null) {
           exact.AddToLibrary = true;
         }
+        if (outcome.TickAll) {
+          foreach (var row in outcome.Rows) {
+            row.AddToLibrary = true;
+          }
+        }
         _grid.View.ScrollIntoView(0);
         ConfigureSpecColumns(outcome.Family);
         UpdateStatus(outcome.Live);
+        if (outcome.Note != null) {
+          Info(outcome.Note);
+        }
       } catch (OperationCanceledException) {
         _status.Text = "";
       } catch (Exception ex) {
@@ -588,6 +599,11 @@ namespace EasyEDA_Loader {
         Info("Enter an LCSC part number (e.g. C2040), a manufacturer part number or a keyword.");
         return null;
       }
+      // Several LCSC numbers (pasted from a BOM, say): look each one up and tick them all.
+      var tokens = Regex.Split(keyword, @"[\s,;]+").Where(t => t.Length > 0).ToList();
+      if (tokens.Count > 1 && tokens.All(t => LcscCode.IsMatch(t))) {
+        return await CodeListSearchAsync(tokens, token);
+      }
       // A part number is wanted whatever its stock or class, so those filters do not apply to it.
       bool isCode = LcscCode.IsMatch(keyword);
       var search = new JlcSearch {
@@ -618,6 +634,35 @@ namespace EasyEDA_Loader {
         Total = results.Count,
         Live = false,
         ExactCode = isCode ? keyword : null,
+      };
+    }
+
+    /// <summary>Looks up each LCSC number on its own (a few at a time) and lists the exact matches.</summary>
+    private async Task<SearchOutcome> CodeListSearchAsync(List<string> tokens, CancellationToken token) {
+      var codes = tokens.Select(t => t.ToUpperInvariant()).Distinct().ToList();
+      using var gate = new SemaphoreSlim(2);
+      var found = await Task.WhenAll(codes.Select(code => Task.Run(async () => {
+        await gate.WaitAsync(token).ConfigureAwait(false);
+        try {
+          var page = await _jlcpcb.SearchAsync(new JlcSearch {
+            Keyword = code,
+            InStockOnly = false,
+            Sort = JlcSort.StockHighToLow,
+            PageSize = 25,
+          }, token).ConfigureAwait(false);
+          return page.Parts.FirstOrDefault(p => string.Equals(p.LcscCode, code, StringComparison.OrdinalIgnoreCase));
+        } finally {
+          gate.Release();
+        }
+      }, token)));
+      var missing = codes.Where((code, i) => found[i] == null).ToList();
+      var rows = found.Where(p => p != null).Select(p => ResultRow.FromJlcpcb(p)).ToList();
+      return new SearchOutcome {
+        Rows = rows,
+        Total = rows.Count,
+        TickAll = true,
+        Note = missing.Count == 0 ? null
+            : $"Not found in the JLCPCB parts library: {string.Join(", ", missing)}. Search for them one at a time to try EasyEDA's own search.",
       };
     }
 
@@ -760,7 +805,8 @@ namespace EasyEDA_Loader {
 
     private void FillSubcategoryButtons(IEnumerable<JlcCategory> categories, bool showParent) {
       _subcategoryPanel.Children.Clear();
-      foreach (var category in categories.OrderByDescending(c => c.Count)) {
+      foreach (var category in categories.OrderBy(c => showParent ? c.Parent?.Name : "", StringComparer.OrdinalIgnoreCase)
+                                         .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)) {
         string label = showParent ? $"{category.Parent?.Name} › {category.Label}" : category.Label;
         var button = new SimpleButton {
           Content = label,
@@ -830,8 +876,15 @@ namespace EasyEDA_Loader {
         row.HasFootprint = component.PackageDetail?.Footprint != null;
         row.Has3d = component.PackageDetail?.Footprint?.GetModel() != null;
 
-        if (component.Symbol?.Shapes != null) {
-          SymbolDrawing.DrawComponent(_symbolCanvas, component.Symbol.Shapes);
+        // Multi-part symbols are previewed with the pins of every part in one box.
+        List<EeSymbolShape> symbolShapes = null;
+        try {
+          symbolShapes = SymbolParts.Of(component).SelectMany(p => p.Shapes).ToList();
+        } catch (InvalidOperationException) {
+          _symbolCanvas.Children.Clear();  // No pins: the import will refuse this part.
+        }
+        if (symbolShapes != null) {
+          SymbolDrawing.DrawComponent(_symbolCanvas, symbolShapes);
           _ = Dispatcher.InvokeAsync(_symbolZoom.FitToBoundingBox, DispatcherPriority.Loaded);
         }
         var footprint = component.PackageDetail?.Footprint;
@@ -872,14 +925,34 @@ namespace EasyEDA_Loader {
       Mouse.OverrideCursor = Cursors.Wait;
       var token = _lifetime.Token;
       try {
-        // Fetch everything in parallel: the EasyEDA part facts and the symbol/footprint JSON.
+        // Fetch the EasyEDA part facts and the symbol/footprint JSON (a few at a time: EasyEDA
+        // limits bursts). Downloaded parts are kept, so after a failure Add only fetches the rest.
+        int done = chosen.Count(r => r.PartInfo != null && r.Component != null);
+        var failures = new List<Exception>();
         await Task.WhenAll(chosen.Select(row => Task.Run(async () => {
-          var infoTask = row.PartInfo == null ? _easyeda.GetPartAsync(row.Lcsc, token) : Task.FromResult(row.PartInfo);
-          var jsonTask = row.Component == null ? _easyeda.GetComponentJsonAsync(row.Lcsc, token) : Task.FromResult(row.Component);
-          await Task.WhenAll(infoTask, jsonTask).ConfigureAwait(false);
-          row.PartInfo = infoTask.Result;
-          row.Component = jsonTask.Result;
+          try {
+            var infoTask = row.PartInfo == null ? _easyeda.GetPartAsync(row.Lcsc, token) : Task.FromResult(row.PartInfo);
+            var jsonTask = row.Component == null ? _easyeda.GetComponentJsonAsync(row.Lcsc, token) : Task.FromResult(row.Component);
+            await Task.WhenAll(infoTask, jsonTask).ConfigureAwait(false);
+            // EasyEDA's product search does not always find a part by its number; the JLCPCB
+            // listing has the same facts.
+            row.PartInfo = infoTask.Result ?? (row.Jlc != null ? EasyedaApi.FromJlcPart(row.Jlc) : null);
+            row.Component = jsonTask.Result;
+            int n = Interlocked.Increment(ref done);
+            _ = Dispatcher.BeginInvoke(() => _status.Text = $"Downloading part data… {n} of {chosen.Count}");
+          } catch (Exception ex) when (ex is not OperationCanceledException) {
+            lock (failures) {
+              failures.Add(ex);
+            }
+          }
         }, token)));
+        if (failures.Count > 0) {
+          int have = chosen.Count(r => r.PartInfo != null && r.Component != null);
+          MessageBox.Show(this, $"Downloaded {have} of {chosen.Count} parts. {failures[0].Message}\n\n" +
+                                "The parts already downloaded are kept: click Add again to fetch the rest.",
+                          PluginInfo.DisplayName, MessageBoxButton.OK, MessageBoxImage.Warning);
+          return;
+        }
 
         SelectedComponents.Clear();
         var missing = new List<string>();
@@ -891,6 +964,7 @@ namespace EasyEDA_Loader {
           }
           var footprint = component.PackageDetail?.Footprint;
           SelectedComponents.Add(new ComponentSelection {
+            RequestedLcsc = row.Lcsc,
             PartInfo = row.PartInfo,
             Root = row.Component,
             IncludeFootprint = footprint != null,

@@ -30,8 +30,8 @@ namespace EasyEDA_Loader {
     public bool PlaceInSchematic { get; set; } = true;
 
     /// <summary>
-    /// How parts are placed: "Cursor" attaches the part to the cursor using Altium's own place
-    /// command (like the Place button in the SCH Library panel); "Click" asks for a location.
+    /// How parts are placed: "Cursor" attaches the part to the cursor exactly like the Place
+    /// button in the SCH Library panel; "Click" asks for a location.
     /// </summary>
     public string PlacementMode { get; set; } = "Cursor";
 

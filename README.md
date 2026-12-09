@@ -4,31 +4,61 @@ A fork of [EasyEDA Loader](https://github.com/expired6978/EasyEDALoader) for Alt
 installs **alongside** the original (its own menu entry, its own libraries in
 `Documents\AltiumEEPlus`) and adds:
 
-* **Resistor & capacitor parametric search** – filter chip resistors / MLCCs by value, package,
-  tolerance, voltage or power, dielectric or TCR, stock and Basic/Extended, like
-  jlcpcb.com/parts, then add the chosen part straight from the results.
+* **Search the live JLCPCB library from Altium** – five tabs:
+  * **General Search (Part Number/Keyword)** – LCSC number, MPN or keyword. Paste several LCSC
+    numbers (`C25744 C1525, C2286`) to look them all up at once, ready to add.
+  * **Resistors**, **Capacitors** (ceramic, tantalum, aluminium, polymer) and **Inductors &
+    Ferrite Beads** – filter by value, package, tolerance, power / voltage / current, TCR or
+    dielectric, like the filters on jlcpcb.com/parts.
+  * **Browse Categories** – the JLCPCB category tree (groups and sub-categories with part
+    counts), a category finder ("mosfet", "ldo"), then refine by keyword and package.
+
+  In stock, Basic parts only and **Sort by** (Basic first, stock, price) apply to every tab.
+  Stock and prices are fetched live on each search. Ticked parts stay ticked across searches, so
+  a whole BOM can be added in one go.
 * **Readable library names** – Design Item IDs like `CAP_100nF_10%_50V_X7R_0402`,
-  `RES_10k_1%_62.5mW_100ppm_0402`, `SCHOTTKY_40V_3A_SS34_SMA`, `MOSFET_AO3400A`, so the library
-  sorts by part type and you can read the spec at a glance.
+  `RES_10k_1%_62.5mW_100ppm_0402`, `SCHOTTKY_40V_3A_SS34_SMA`, `MOSFET_N_30V_5.8A_AO3400A_SOT-23`,
+  so the library sorts by part type and you can read the spec at a glance.
 * **Comment = value** – placed resistors/capacitors/inductors show `10k`, `100nF`; diodes show
   their voltage; everything else shows the MPN. The description is the MPN followed by the full
   LCSC description, and `Manufacturer`, `Manufacturer Part Number`, `LCSC Part #` and
   `JLCPCB Part Class` parameters are added for BOMs.
 * **Symbol templates** – the library contains `_TEMPLATE_RES`, `_TEMPLATE_CAP`, `_TEMPLATE_CAP_POL`,
   `_TEMPLATE_IND`, `_TEMPLATE_FB`, `_TEMPLATE_DIODE`, `_TEMPLATE_SCHOTTKY`, `_TEMPLATE_ZENER`,
-  `_TEMPLATE_TVS` and `_TEMPLATE_LED`. Edit them once (keep the pin *names*: `1`/`2`, `A`/`K`,
-  `+`/`-`) and every new part of that kind uses your symbol. **EasyEDA Loader+: Apply Symbol
-  Templates** (SCH Library > Tools) updates parts that were imported earlier. Pin polarity is
-  mapped from the EasyEDA symbol; if it cannot be worked out safely the EasyEDA symbol is used.
-* **3D models centred on the footprint** – models are positioned by the centre of their outline,
-  fixing models that landed up and to the right.
+  `_TEMPLATE_TVS`, `_TEMPLATE_LED`, `_TEMPLATE_NMOS` and `_TEMPLATE_PMOS`. Edit them once (keep
+  the pin *names*: `1`/`2`, `A`/`K`, `+`/`-`, `G`/`D`/`S`) and every new part of that kind uses your
+  symbol. **EasyEDA Loader+: Apply Symbol Templates** (SCH Library > Tools) updates parts that were
+  imported earlier.
+* **Pins are matched by name, never by position** – the EasyEDA symbol's pin numbers are the
+  footprint's pad numbers and its pin names say what each pin is, so `A`/`K`, `+`/`-` and
+  `G`/`D`/`S` are read from it (and, for polarized capacitors, cross-checked with the drawn `+`).
+  Every pad must exist in the footprint. Anything ambiguous (unnamed pins, Kelvin-source pins,
+  complementary N+P pairs) keeps its EasyEDA symbol and the import report says why.
+* **One pin, several pads** – a MOSFET's drain on pads 5–8 plus the thermal pad becomes one `D`
+  pin mapped to `5,6,7,8,9` in the footprint model's pin map (Altium 21+), exactly like typing the
+  list into the Pin Mapping dialog. Dual MOSFETs become a two-part symbol (Q1A, Q1B).
+* **Every part is checked before it is saved** – the plugin reads each new part back from Altium
+  and compares it with EasyEDA's data: the symbol's pins (part by part) and the pads they
+  connect to through the pin map, and the footprint's pads (number and position). A part that
+  does not match exactly is not added, and the report says why. Specifically:
+  * the part number, part details and symbol/footprint must all be for the same LCSC part;
+  * a symbol with no pins, or whose pin numbers disagree with their labels, is refused;
+  * multi-part EasyEDA symbols become multi-part Altium symbols (Part A, B, …);
+  * a footprint with a pad the plugin cannot draw exactly (custom polygon pads) is refused, and a
+    footprint that comes out with a missing or misplaced pad is removed again;
+  * a footprint already in the library is reused only if its pads match; otherwise the part gets
+    its own footprint (`<name>_<LCSC>`).
+  Symbol pins without a pad and footprint pads without a pin (as drawn by EasyEDA, e.g. an
+  unconnected thermal pad) are listed in the report.
+* **3D models centred on the footprint** – models are positioned by the centre of their mesh and
+  seated on the board, fixing models that landed up and to the right or floated.
 * **Place like the SCH Library panel** – the added part follows the cursor in the schematic.
 * **No duplicates** – parts already in the library (same LCSC number) are reused.
 * **One-file installer** – `EasyEDA-Loader-Plus-Setup.exe` detects Altium, installs or
   uninstalls with one click; no PowerShell.
 
 Settings live in `Documents\AltiumEEPlus\settings.json` (library folder and file names,
-templates on/off).
+templates on/off, `PlacementMode`: `Cursor` or `Click`).
 
 ## Install
 

@@ -31,7 +31,7 @@ namespace EasyEDA_Loader {
             try {
               command(view, ref parameters);
             } catch (Exception ex) {
-              ImportLog.Error($"Command {commandId}", ex);
+              ImportLog.Write($"Command {commandId}", ex);
               if (_noGuiMode) {
                 throw;
               }
@@ -71,36 +71,59 @@ namespace EasyEDA_Loader {
     }
 
     private void ApplyTemplates(IServerDocumentView context, ref string parameters) {
-      int updated = new ComponentImporter(Settings.Current).ReapplyTemplates();
-      ShowMessage(updated == 0
-          ? "No parts use a symbol template yet. Edit the _TEMPLATE_ symbols in the library, then " +
-            "parts you import afterwards will use them."
-          : $"Updated {updated} part{(updated == 1 ? "" : "s")} from the _TEMPLATE_ symbols.",
-          MessageBoxIcon.Information);
+      var result = new ComponentImporter(Settings.Current).ReapplyTemplates();
+      var text = new StringBuilder();
+      if (result.Failed.Count > 0) {
+        text.AppendLine("The library was NOT saved: these parts failed the pin check after re-applying. " +
+                        "Close EasyEDAPlus.SchLib without saving to keep the copy on disk:");
+        result.Failed.ForEach(f => text.AppendLine("  • " + f));
+        text.AppendLine();
+      } else if (result.Updated > 0) {
+        text.AppendLine($"Updated and verified {result.Updated} part{(result.Updated == 1 ? "" : "s")} from the _TEMPLATE_ symbols.");
+      } else {
+        text.AppendLine("No parts use a symbol template yet. Edit the _TEMPLATE_ symbols in the library; parts " +
+                        "you import afterwards will use them.");
+      }
+      if (result.Skipped.Count > 0) {
+        text.AppendLine();
+        text.AppendLine("Not updated:");
+        result.Skipped.ForEach(f => text.AppendLine("  • " + f));
+      }
+      ShowMessage(text.ToString().TrimEnd(),
+                  result.Failed.Count > 0 ? MessageBoxIcon.Error : MessageBoxIcon.Information);
     }
 
     /// <summary>
-    /// Places the part. "Cursor" mode posts Altium's own place command so the part follows the
-    /// cursor exactly as when placed from the SCH Library panel; "Click" mode asks for a location
-    /// and drops the part there.
+    /// Places the part on the cursor, as the Place button of the SCH Library panel does. With
+    /// PlacementMode "Click" it asks for a location instead.
     /// </summary>
     private static void PlaceComponent(Settings settings, string libReference) {
-      string library = settings.SchLibPath;
-      if (!string.Equals(settings.PlacementMode, "Click", StringComparison.OrdinalIgnoreCase)) {
-        try {
-          // Posted rather than run, so it starts after this command has finished.
-          string parameters = $"LibReference={libReference}|Library={library}|Orientation=0";
-          DXP.Utils.MessageRouterPostCommandToModule(
-              "IntegratedLibrary:PlaceLibraryComponent", ref parameters,
-              AltiumApi.GlobalVars.Client.GetCurrentView());
-          return;
-        } catch (Exception ex) {
-          Log.Warn($"Cursor placement failed, asking for a location instead: {ex.Message}");
-        }
+      if (string.Equals(settings.PlacementMode?.Trim(), "Click", StringComparison.OrdinalIgnoreCase)) {
+        PlaceByClick(settings, libReference);
+        return;
       }
+      string parameters = $"LibReference={libReference}|Library={settings.SchLibPath}|Orientation=0";
+      // Start Altium's own placement just after this command has returned, so it runs in the
+      // sheet's normal interactive state.
+      var timer = new System.Windows.Forms.Timer { Interval = 250 };
+      timer.Tick += (s, e) => {
+        timer.Stop();
+        timer.Dispose();
+        try {
+          string p = parameters;
+          DXP.Utils.MessageRouterSendCommandToModule("IntegratedLibrary:PlaceLibraryComponent", ref p,
+                                                     AltiumApi.GlobalVars.Client.GetCurrentView());
+        } catch (Exception ex) {
+          Log.Warn($"Placing {libReference} on the cursor failed ({ex.Message}); asking for a location instead.");
+          PlaceByClick(settings, libReference);
+        }
+      };
+      timer.Start();
+    }
 
+    private static void PlaceByClick(Settings settings, string libReference) {
       var sheet = AltiumApi.GlobalVars.SCHServer.GetCurrentSchDocument();
-      var component = AltiumApi.GlobalVars.SCHServer.LoadComponentFromLibrary(libReference, library);
+      var component = AltiumApi.GlobalVars.SCHServer.LoadComponentFromLibrary(libReference, settings.SchLibPath);
       if (sheet == null || component == null) {
         return;
       }
@@ -148,8 +171,8 @@ namespace EasyEDA_Loader {
         text.AppendLine();
       }
       if (ImportLog.ErrorCount > 0) {
-        text.AppendLine($"{ImportLog.ErrorCount} footprint/3D primitive(s) failed to import. Details: " +
-                        ImportLog.LogPath);
+        text.AppendLine($"{ImportLog.ErrorCount} footprint drawing or 3D model item(s) could not be imported. " +
+                        "Details: " + ImportLog.LogPath);
       }
       if (text.Length > 0) {
         ShowMessage(text.ToString().TrimEnd(),

@@ -1,0 +1,2 @@
+<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><Nullable>disable</Nullable></PropertyGroup>
+<ItemGroup><Compile Include="../../EasyEDA-Loader/Parts/EngValue.cs" /><Compile Include="../../EasyEDA-Loader/Parts/PartClassifier.cs" /><Compile Include="../../EasyEDA-Loader/Symbols/PinAssignment.cs" /><Compile Include="../../EasyEDA-Loader/Symbols/SymbolParts.cs" /></ItemGroup></Project>

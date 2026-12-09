@@ -78,7 +78,11 @@ namespace EasyEDA_Loader {
     /// A row from the JLCPCB library. <paramref name="family"/> picks which specs fill the Value,
     /// Rating and Grade columns; without it the most common specs of any part are used.
     /// </summary>
+    /// <summary>The JLCPCB listing the row came from, if any.</summary>
+    public JlcPart Jlc { get; set; }
+
     public static ResultRow FromJlcpcb(JlcPart p, PassiveFamily? family = null) => new ResultRow {
+      Jlc = p,
       Lcsc = p.LcscCode,
       Mpn = p.Mpn,
       Manufacturer = PartClassifier.CleanManufacturer(p.Manufacturer),

@@ -84,12 +84,16 @@ namespace EasyEDA_Loader {
     /// comment placement. Parameters and footprint links of the target are kept. Call
     /// <see cref="PadMapping.Apply"/> afterwards to connect pins that own several pads.
     /// </summary>
-    public static void Apply(ISch_Component template, ISch_Component target, PinAssignment assignment) {
+    /// <returns>The number of pins and drawing primitives now in the component.</returns>
+    public static int Apply(ISch_Component template, ISch_Component target, PinAssignment assignment) {
       string problem = CheckTemplatePins(template, assignment);
       if (problem != null) {
         throw new InvalidOperationException(problem);
       }
       ClearGraphics(target);
+      if (GraphicsCount(target) != 0) {
+        throw new InvalidOperationException("Altium did not remove the old symbol graphics");
+      }
       // Only multi-channel parts (dual MOSFETs) get extra parts: A, B, ...
       if (assignment.PartCount > 1 && target.GetState_PartCountNoPart0() < assignment.PartCount) {
         target.SetState_PartCountNoPart0(assignment.PartCount);
@@ -121,7 +125,18 @@ namespace EasyEDA_Loader {
       CopyTextPlacement(template.GetState_SchComment(), target.GetState_SchComment());
       target.SetState_PinsMoveable(template.GetState_PinsMoveable());
       target.GraphicallyInvalidate();
+
+      int expected = source.Count * assignment.PartCount;
+      int actual = GraphicsCount(target);
+      if (actual != expected) {
+        throw new InvalidOperationException($"the symbol has {actual} pins/primitives after applying the template, expected {expected}");
+      }
+      return actual;
     }
+
+    /// <summary>The number of pins and drawing primitives in a component.</summary>
+    public static int GraphicsCount(ISch_Component component) =>
+        Children(component).Count(c => GraphicKinds.Contains(c.GetState_ObjectId()));
 
     /// <summary>Removes every pin and drawing primitive, keeping parameters and models.</summary>
     public static void ClearGraphics(ISch_Component component) {
