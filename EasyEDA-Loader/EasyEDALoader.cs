@@ -137,8 +137,14 @@ namespace EasyEDA_Loader {
         text.AppendLine();
       }
       if (summary.TemplateSkipped.Count > 0) {
-        text.AppendLine("Used the EasyEDA symbol instead of your template (pin polarity could not be " +
-                        "worked out safely): " + string.Join(", ", summary.TemplateSkipped));
+        text.AppendLine("Kept the EasyEDA symbol instead of your template, because the pins could not be " +
+                        "matched safely:");
+        summary.TemplateSkipped.ForEach(f => text.AppendLine("  • " + f));
+        text.AppendLine();
+      }
+      if (summary.Notes.Count > 0) {
+        text.AppendLine("Notes:");
+        summary.Notes.ForEach(f => text.AppendLine("  • " + f));
         text.AppendLine();
       }
       if (ImportLog.ErrorCount > 0) {

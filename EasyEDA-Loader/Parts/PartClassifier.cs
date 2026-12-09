@@ -19,6 +19,7 @@ namespace EasyEDA_Loader {
     Tvs,
     Led,
     Crystal,
+    Mosfet,
   }
 
   /// <summary>Everything we know about a part from the EasyEDA / LCSC search API.</summary>
@@ -58,43 +59,62 @@ namespace EasyEDA_Loader {
     public string Description { get; set; }
     /// <summary>Name of the symbol template component that applies to this part, or null.</summary>
     public string TemplateName { get; set; }
+    /// <summary>Number of channels (sub-parts): 2 for a dual MOSFET, otherwise 1.</summary>
+    public int Channels { get; set; } = 1;
+  }
+
+  /// <summary>One symbol template: its component name, the kind of part it draws and a variant ("N"/"P").</summary>
+  public sealed class TemplateInfo {
+    public string Name { get; init; }
+    public PartKind Kind { get; init; }
+    public string Variant { get; init; }
   }
 
   public static class PartClassifier {
     public const string TemplatePrefix = "_TEMPLATE_";
 
-    public static string TemplateNameFor(PartKind kind) {
-      switch (kind) {
-        case PartKind.Resistor:
-          return TemplatePrefix + "RES";
-        case PartKind.Capacitor:
-          return TemplatePrefix + "CAP";
-        case PartKind.CapacitorPolarized:
-          return TemplatePrefix + "CAP_POL";
-        case PartKind.Inductor:
-          return TemplatePrefix + "IND";
-        case PartKind.FerriteBead:
-          return TemplatePrefix + "FB";
-        case PartKind.Diode:
-          return TemplatePrefix + "DIODE";
-        case PartKind.Schottky:
-          return TemplatePrefix + "SCHOTTKY";
-        case PartKind.Zener:
-          return TemplatePrefix + "ZENER";
-        case PartKind.Tvs:
-          return TemplatePrefix + "TVS";
-        case PartKind.Led:
-          return TemplatePrefix + "LED";
-        default:
-          return null;
-      }
-    }
+    /// <summary>Every template the plugin creates in a new library.</summary>
+    public static readonly TemplateInfo[] Templates = {
+      new TemplateInfo { Name = TemplatePrefix + "RES", Kind = PartKind.Resistor },
+      new TemplateInfo { Name = TemplatePrefix + "CAP", Kind = PartKind.Capacitor },
+      new TemplateInfo { Name = TemplatePrefix + "CAP_POL", Kind = PartKind.CapacitorPolarized },
+      new TemplateInfo { Name = TemplatePrefix + "IND", Kind = PartKind.Inductor },
+      new TemplateInfo { Name = TemplatePrefix + "FB", Kind = PartKind.FerriteBead },
+      new TemplateInfo { Name = TemplatePrefix + "DIODE", Kind = PartKind.Diode },
+      new TemplateInfo { Name = TemplatePrefix + "SCHOTTKY", Kind = PartKind.Schottky },
+      new TemplateInfo { Name = TemplatePrefix + "ZENER", Kind = PartKind.Zener },
+      new TemplateInfo { Name = TemplatePrefix + "TVS", Kind = PartKind.Tvs },
+      new TemplateInfo { Name = TemplatePrefix + "LED", Kind = PartKind.Led },
+      new TemplateInfo { Name = TemplatePrefix + "NMOS", Kind = PartKind.Mosfet, Variant = "N" },
+      new TemplateInfo { Name = TemplatePrefix + "PMOS", Kind = PartKind.Mosfet, Variant = "P" },
+    };
 
-    public static readonly PartKind[] TemplatedKinds =
-    {
-            PartKind.Resistor, PartKind.Capacitor, PartKind.CapacitorPolarized, PartKind.Inductor, PartKind.FerriteBead,
-            PartKind.Diode, PartKind.Schottky, PartKind.Zener, PartKind.Tvs, PartKind.Led,
-        };
+    /// <summary>The template for a kind of part (and MOSFET channel type), or null.</summary>
+    public static string TemplateNameFor(PartKind kind, string variant = null) =>
+        Templates.FirstOrDefault(t => t.Kind == kind && t.Variant == variant)?.Name;
+
+    /// <summary>
+    /// Channel types of a MOSFET from its LCSC parameters: "N", "P", "NN", "PP" or "NP". Null when
+    /// they cannot be told. "NP" (complementary pair) does not say which channel is which.
+    /// </summary>
+    public static string MosfetChannels(PartFacts f) {
+      string number = f.Attr("Number", "Number of Channels", "Configuration") ?? "";
+      string type = f.Attr("Type", "FET Type", "Transistor Type") ?? "";
+      string text = $"{number} {type} {f.Description}";
+      bool n = Regex.IsMatch(text, @"\bN[- ]?(channel|ch)\b|\bNMOS\b|N沟道", RegexOptions.IgnoreCase);
+      bool p = Regex.IsMatch(text, @"\bP[- ]?(channel|ch)\b|\bPMOS\b|P沟道", RegexOptions.IgnoreCase);
+      if (n && p) {
+        return "NP";
+      }
+      if (!n && !p) {
+        return null;
+      }
+      var count = Regex.Match(number, @"^\s*(\d)\s*[NP]", RegexOptions.IgnoreCase);
+      bool dual = (count.Success && count.Groups[1].Value == "2") ||
+                  Regex.IsMatch(text, @"\bdual\b", RegexOptions.IgnoreCase);
+      string c = n ? "N" : "P";
+      return dual ? c + c : c;
+    }
 
     static bool Has(string s, params string[] words) =>
         s != null && words.Any(w => s.IndexOf(w, StringComparison.OrdinalIgnoreCase) >= 0);
@@ -167,6 +187,10 @@ namespace EasyEDA_Loader {
 
       if (Has(sub, "Crystal") && !Has(sub, "Oscillator")) {
         return PartKind.Crystal;
+      }
+
+      if (Has(sub, "MOSFET") && !Has(sub, "Driver", "Module", "Array")) {
+        return PartKind.Mosfet;
       }
 
       return PartKind.Other;
@@ -295,7 +319,7 @@ namespace EasyEDA_Loader {
       var kind = Classify(f);
       string pkg = ShortPackage(f);
       string mpn = f.Mpn ?? f.Attr("Manufacturer Part");
-      var n = new PartNaming { Kind = kind, TemplateName = TemplateNameFor(kind) };
+      var n = new PartNaming { Kind = kind, TemplateName = kind == PartKind.Mosfet ? null : TemplateNameFor(kind) };
 
       switch (kind) {
         case PartKind.Resistor: {
@@ -400,6 +424,21 @@ namespace EasyEDA_Loader {
             n.Comment = freq ?? mpn;
             n.Designator = "Y?";
             n.Description = JoinSpace("Crystal", freq, cl, pkg, mpn);
+            break;
+          }
+        case PartKind.Mosfet: {
+            // MOSFET_N_30V_5.8A_AO3400A_SOT-23: sorts by channel type, then voltage.
+            string channels = MosfetChannels(f);
+            string vds = EngValue.FirstOf(f.Attr("Drain to Source Voltage", "Drain Source Voltage (Vdss)"))?.TrimStart('-');
+            string id = EngValue.FirstOf(f.Attr("Current - Continuous Drain(Id)", "Continuous Drain Current (Id)"))?.TrimStart('-');
+            n.DesignItemId = Join("MOSFET", channels == "NN" ? "2N" : channels == "PP" ? "2P" : channels, vds, id, mpn, pkg);
+            n.Comment = mpn ?? f.LcscCode;
+            n.Designator = "Q?";
+            n.Description = f.Description;
+            n.Channels = channels?.Length ?? 1;
+            // A complementary pair does not say which channel is N and which is P: no template.
+            n.TemplateName = channels is "N" or "NN" ? TemplateNameFor(kind, "N")
+                           : channels is "P" or "PP" ? TemplateNameFor(kind, "P") : null;
             break;
           }
         default: {

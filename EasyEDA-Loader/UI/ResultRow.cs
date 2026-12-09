@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Globalization;
 using System.Runtime.CompilerServices;
 
 namespace EasyEDA_Loader {
@@ -39,11 +38,11 @@ namespace EasyEDA_Loader {
     public string Package { get; init; }
     public int Stock { get; init; }
     public string PartClass { get; init; }
+    public string Category { get; init; }
+
+    /// <summary>Unit price in USD at the smallest quantity break; null when JLCPCB shows none.</summary>
     public double? UnitPrice { get; init; }
     public string Description { get; init; }
-
-    public string Price =>
-        UnitPrice.HasValue ? "$" + UnitPrice.Value.ToString("0.0000", CultureInfo.InvariantCulture) : "";
 
     /// <summary>EasyEDA search data (part facts and parameters); null until fetched.</summary>
     public EasyedaApi.PartInfo PartInfo { get; set; }
@@ -68,25 +67,39 @@ namespace EasyEDA_Loader {
         Package = p.Facts?.Package,
         Stock = p.Stock,
         PartClass = p.Facts?.PartClass?.Replace(" Part", ""),
+        Category = p.Facts?.SubCategory,
         Description = p.Description,
         HasFootprint = p.HasFootprint,
         Has3d = p.Has3d,
       };
     }
 
-    public static ResultRow FromJlcpcb(PassiveResult r) => new ResultRow {
-      Lcsc = r.LcscCode,
-      Mpn = r.Mpn,
-      Manufacturer = r.Manufacturer,
-      Value = r.Value,
-      Tolerance = r.Tolerance,
-      Rating = r.Voltage ?? r.Power,
-      Grade = r.Dielectric ?? r.TempCoefficient,
-      Package = r.Package,
-      Stock = r.Stock,
-      PartClass = r.PartClass,
-      UnitPrice = r.UnitPrice,
-      Description = r.Description,
+    /// <summary>
+    /// A row from the JLCPCB library. <paramref name="family"/> picks which specs fill the Value,
+    /// Rating and Grade columns; without it the most common specs of any part are used.
+    /// </summary>
+    public static ResultRow FromJlcpcb(JlcPart p, PassiveFamily? family = null) => new ResultRow {
+      Lcsc = p.LcscCode,
+      Mpn = p.Mpn,
+      Manufacturer = PartClassifier.CleanManufacturer(p.Manufacturer),
+      Value = family.HasValue
+          ? p.Attr("Resistance", "Capacitance", "Inductance", "Impedance @ Frequency")
+          : p.Attr("Resistance", "Capacitance", "Inductance", "Impedance @ Frequency", "Frequency",
+                   "Illumination Color"),
+      Tolerance = p.Attr("Tolerance"),
+      Rating = family.HasValue
+          ? JlcpcbApi.Rating(p, family.Value)
+          : p.Attr("Voltage Rating", "Power(Watts)", "Drain to Source Voltage", "Voltage - DC Reverse(Vr)",
+                   "Reverse Stand-Off Voltage (Vrwm)", "Zener Voltage(Nom)", "Current Rating"),
+      Grade = family.HasValue
+          ? JlcpcbApi.Grade(p, family.Value)
+          : p.Attr("Temperature Coefficient", "Type"),
+      Package = p.Package,
+      Stock = p.Stock,
+      PartClass = p.PartClass,
+      Category = p.SecondCategory,
+      UnitPrice = p.UnitPrice,
+      Description = p.Description,
       HasFootprint = true,
       Has3d = true,
     };

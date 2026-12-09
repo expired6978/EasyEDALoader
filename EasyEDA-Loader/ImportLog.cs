@@ -17,6 +17,12 @@ namespace EasyEDA_Loader {
       Append($"WARNING {message}");
     }
 
+    /// <summary>Records something worth knowing later in the log file (not shown to the user).</summary>
+    public static void Info(string message) {
+      Debug(message);
+      Append($"INFO {message}");
+    }
+
     private static void Append(string text) {
       try {
         // Settings may not be loaded yet when settings loading itself logs, so use a fixed path.

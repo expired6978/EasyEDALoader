@@ -35,6 +35,9 @@ namespace EasyEDA_Loader {
     /// </summary>
     public string PlacementMode { get; set; } = "Cursor";
 
+    /// <summary>Whether the search window was maximized when last closed.</summary>
+    public bool WindowMaximized { get; set; }
+
     [JsonIgnore]
     public string SchLibPath => Path.Combine(LibraryFolder, SchLibName);
 

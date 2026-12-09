@@ -22,6 +22,7 @@ namespace EasyEDA_Loader {
     public List<string> AlreadyInLibrary { get; } = new List<string>();
     public List<string> Failed { get; } = new List<string>();
     public List<string> TemplateSkipped { get; } = new List<string>();
+    public List<string> Notes { get; } = new List<string>();
     public string LastLibReference { get; set; }
   }
 
@@ -191,20 +192,11 @@ namespace EasyEDA_Loader {
       }
 
       // Graphics: the user's template when one applies, otherwise the EasyEDA symbol.
-      Dictionary<string, string> pinMap = null;
-      ISch_Component template = null;
+      PinAssignment assignment = null;
       if (_settings.UseSymbolTemplates && naming.TemplateName != null) {
-        template = schLib.GetState_SchComponentByLibRef(naming.TemplateName);
-        pinMap = template != null ? SymbolTemplates.BuildPinMap(naming.Kind, eeSymbol) : null;
-        if (pinMap == null) {
-          summary.TemplateSkipped.Add(facts.LcscCode);
-        }
+        assignment = TryApplyTemplate(schLib, component, naming, selection, facts.LcscCode, summary);
       }
-      if (template != null && pinMap != null) {
-        SymbolTemplates.Apply(template, component, pinMap);
-        EESCH.AddParameter(component, SymbolTemplates.TemplateParameter, naming.TemplateName);
-        EESCH.AddParameter(component, SymbolTemplates.PinMapParameter, SymbolTemplates.FormatPinMap(pinMap));
-      } else if (eeSymbol != null) {
+      if (assignment == null && eeSymbol != null) {
         SymbolDrawing.DrawSymbol(schLib, component, eeSymbol);
       }
 
@@ -233,9 +225,48 @@ namespace EasyEDA_Loader {
 
       if (footprintName != null) {
         EESCH.AssignFootprint(component, _settings.PcbLibPath, footprintName, "");
+        if (assignment != null && PadMapping.Apply(component, assignment) == PadMapping.Method.StackedPins) {
+          summary.Notes.Add($"{facts.LcscCode}: pins with several pads use stacked pins");
+        }
       }
       schLib.AddSchComponent(component);
       schLib.SetState_Current_SchComponent(component);
+    }
+
+    /// <summary>
+    /// Draws the part with its template. Returns the pin assignment, or null (and records why)
+    /// when the template cannot be used safely, so the EasyEDA symbol is drawn instead.
+    /// </summary>
+    private static PinAssignment TryApplyTemplate(ISch_Lib schLib, ISch_Component component, PartNaming naming,
+                                                  ComponentSelection selection, string lcsc,
+                                                  ImportSummary summary) {
+      var template = schLib.GetState_SchComponentByLibRef(naming.TemplateName);
+      if (template == null) {
+        return null;
+      }
+      var root = selection.Root.Component;
+      var result = PinAssigner.Build(naming, root.Symbol, root.PackageDetail?.Footprint);
+      if (result.Assignment == null) {
+        summary.TemplateSkipped.Add($"{lcsc}: {result.Problem}");
+        return null;
+      }
+      if (result.Problem != null) {
+        summary.Notes.Add($"{lcsc}: {result.Problem}");
+      }
+      try {
+        SymbolTemplates.Apply(template, component, result.Assignment);
+      } catch (Exception ex) {
+        // Fall back to the EasyEDA symbol rather than losing the part.
+        if (ex is not InvalidOperationException) {
+          ImportLog.Error($"Template {naming.TemplateName} for {lcsc}", ex);
+        }
+        summary.TemplateSkipped.Add($"{lcsc}: {ex.Message}");
+        SymbolTemplates.ClearGraphics(component);
+        return null;
+      }
+      EESCH.AddParameter(component, SymbolTemplates.TemplateParameter, naming.TemplateName);
+      EESCH.AddParameter(component, SymbolTemplates.PinMapParameter, result.Assignment.Format());
+      return result.Assignment;
     }
 
     private static string UniqueLibReference(ISch_Lib lib, string wanted, string lcsc) {
@@ -324,7 +355,14 @@ namespace EasyEDA_Loader {
         if (template == null) {
           continue;
         }
-        SymbolTemplates.Apply(template, component, SymbolTemplates.ParsePinMap(pinMapText));
+        var assignment = PinAssignment.Parse(pinMapText);
+        try {
+          SymbolTemplates.Apply(template, component, assignment);
+        } catch (InvalidOperationException ex) {
+          Log.Warn($"{component.GetState_LibReference()}: {ex.Message}");
+          continue;
+        }
+        PadMapping.Apply(component, assignment);
         updated++;
       }
       if (updated > 0) {

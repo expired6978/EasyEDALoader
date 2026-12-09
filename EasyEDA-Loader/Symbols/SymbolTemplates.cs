@@ -7,138 +7,21 @@ using SCH;
 
 namespace EasyEDA_Loader {
   /// <summary>
-  /// Symbol templates for two-pin parts. Each template is an ordinary component in the schematic
-  /// library named _TEMPLATE_RES, _TEMPLATE_CAP and so on. Edit a template once in Altium and every
-  /// part imported afterwards uses its graphics, pin layout and designator/comment placement.
-  /// "Apply Symbol Templates" re-applies the templates to parts that were already imported.
+  /// Symbol templates. Each template is an ordinary component in the schematic library named
+  /// _TEMPLATE_RES, _TEMPLATE_CAP, _TEMPLATE_NMOS and so on. Edit a template once in Altium and
+  /// every part imported afterwards uses its graphics, pin layout and designator/comment
+  /// placement. "Apply Symbol Templates" re-applies the templates to parts already imported.
   ///
-  /// Pins are matched by pin name: R, C, L and ferrite bead templates use pins named "1" and "2";
-  /// diode, LED and TVS templates use "A" and "K"; the polarized capacitor template uses "+" and "-".
+  /// Template pins are matched to pads by pin name (see <see cref="PinAssigner"/>): R, C, L and
+  /// ferrite bead templates use pins named "1" and "2"; diode, LED and TVS templates "A" and "K";
+  /// the polarized capacitor template "+" and "-"; MOSFET templates "G", "D" and "S".
   /// </summary>
   public static class SymbolTemplates {
     /// <summary>Hidden parameter recording which template a part uses.</summary>
     public const string TemplateParameter = "EEL+ Template";
 
-    /// <summary>Hidden parameter recording the template pin name to pad mapping, e.g. "A=2;K=1".</summary>
+    /// <summary>Hidden parameter recording the template pin to pad mapping, e.g. "G=4;S=1,2,3;D=5,6,7,8".</summary>
     public const string PinMapParameter = "EEL+ Pin Map";
-
-    private static readonly string[] AnodeNames = { "A", "ANODE", "+", "AN" };
-    private static readonly string[] CathodeNames = { "K", "C", "CATHODE", "-", "KA", "CA" };
-
-    // ---------------------------------------------------------------------------------------------
-    // Pin mapping
-    // ---------------------------------------------------------------------------------------------
-
-    /// <summary>
-    /// Works out which pad number each template pin connects to, using the EasyEDA symbol.
-    /// Returns null when the part cannot safely use a template (for example a polarized part whose
-    /// polarity cannot be determined), in which case the EasyEDA symbol is used instead.
-    /// </summary>
-    public static Dictionary<string, string> BuildPinMap(PartKind kind, SymbolData eeSymbol) {
-      var pins = eeSymbol?.Shapes?.OfType<EeSymbolPin>().ToList();
-      if (pins == null || pins.Count != 2) {
-        return null;
-      }
-      string Number(EeSymbolPin p) => p.Settings.SpicePinNumber?.Trim();
-      string PinName(EeSymbolPin p) => p.Name?.Text?.Trim().ToUpperInvariant() ?? "";
-
-      switch (kind) {
-        case PartKind.Resistor:
-        case PartKind.Capacitor:
-        case PartKind.Inductor:
-        case PartKind.FerriteBead: {
-            // Non-polarized: keep the pad numbers in ascending order.
-            var ordered = pins.OrderBy(p => Number(p), StringComparer.Ordinal).ToList();
-            return new Dictionary<string, string> { ["1"] = Number(ordered[0]), ["2"] = Number(ordered[1]) };
-          }
-        case PartKind.CapacitorPolarized: {
-            var plus = pins.FirstOrDefault(p => PinName(p) == "+");
-            var minus = pins.FirstOrDefault(p => PinName(p) == "-");
-            if (plus == null || minus == null) {
-              plus = FindPinNearPlusSign(eeSymbol, pins);
-              minus = pins.FirstOrDefault(p => p != plus);
-            }
-            if (plus == null || minus == null) {
-              return null;
-            }
-            return new Dictionary<string, string> { ["+"] = Number(plus), ["-"] = Number(minus) };
-          }
-        case PartKind.Diode:
-        case PartKind.Schottky:
-        case PartKind.Zener:
-        case PartKind.Tvs:
-        case PartKind.Led: {
-            var anode = pins.FirstOrDefault(p => AnodeNames.Contains(PinName(p)));
-            var cathode = pins.FirstOrDefault(p => p != anode && CathodeNames.Contains(PinName(p)));
-            if (anode != null && cathode != null) {
-              return new Dictionary<string, string> { ["A"] = Number(anode), ["K"] = Number(cathode) };
-            }
-            if (kind == PartKind.Tvs) {
-              // Bidirectional TVS diodes have unnamed pins and no polarity.
-              var ordered = pins.OrderBy(p => Number(p), StringComparer.Ordinal).ToList();
-              return new Dictionary<string, string> { ["A"] = Number(ordered[0]), ["K"] = Number(ordered[1]) };
-            }
-            return null;
-          }
-        default:
-          return null;
-      }
-    }
-
-    /// <summary>
-    /// EasyEDA draws the "+" of a polarized capacitor as two short crossing polylines. Finds that
-    /// mark and returns the pin closest to it.
-    /// </summary>
-    private static EeSymbolPin FindPinNearPlusSign(SymbolData symbol, List<EeSymbolPin> pins) {
-      var segments = symbol.Shapes.OfType<EeSymbolPolyline>()
-          .Select(p => ParsePoints(p.Points))
-          .Where(pts => pts.Count == 2)
-          .Select(pts => (a: pts[0], b: pts[1]))
-          .ToList();
-
-      bool IsShort(((double x, double y) a, (double x, double y) b) s) =>
-          Math.Abs(s.a.x - s.b.x) + Math.Abs(s.a.y - s.b.y) <= 8;
-
-      var horizontals = segments.Where(s => s.a.y == s.b.y && s.a.x != s.b.x && IsShort(s)).ToList();
-      var verticals = segments.Where(s => s.a.x == s.b.x && s.a.y != s.b.y && IsShort(s)).ToList();
-      foreach (var h in horizontals) {
-        double cx = (h.a.x + h.b.x) / 2, cy = h.a.y;
-        foreach (var v in verticals) {
-          double vx = v.a.x, vcy = (v.a.y + v.b.y) / 2;
-          if (Math.Abs(vx - cx) < 0.6 && Math.Abs(vcy - cy) < 0.6) {
-            return pins.OrderBy(p => Math.Pow(p.Settings.PosX - cx, 2) + Math.Pow(p.Settings.PosY - cy, 2))
-                       .First();
-          }
-        }
-      }
-      return null;
-    }
-
-    private static List<(double x, double y)> ParsePoints(string text) {
-      var values = (text ?? "").Split(new[] { ' ', ',' }, StringSplitOptions.RemoveEmptyEntries)
-          .Select(s => double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var v)
-                           ? v : double.NaN)
-          .ToList();
-      var points = new List<(double, double)>();
-      for (int i = 0; i + 1 < values.Count; i += 2) {
-        points.Add((values[i], values[i + 1]));
-      }
-      return points;
-    }
-
-    public static string FormatPinMap(Dictionary<string, string> map) =>
-        string.Join(";", map.Select(kvp => $"{kvp.Key}={kvp.Value}"));
-
-    public static Dictionary<string, string> ParsePinMap(string text) {
-      var map = new Dictionary<string, string>();
-      foreach (var pair in (text ?? "").Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries)) {
-        int eq = pair.IndexOf('=');
-        if (eq > 0) {
-          map[pair.Substring(0, eq)] = pair.Substring(eq + 1);
-        }
-      }
-      return map;
-    }
 
     // ---------------------------------------------------------------------------------------------
     // Applying templates
@@ -150,6 +33,13 @@ namespace EasyEDA_Loader {
       TObjectId.ePolyline, TObjectId.eBezier, TObjectId.eLabel, TObjectId.ePie,
       TObjectId.eTextFrame, TObjectId.eImage, TObjectId.eNote,
     };
+
+    /// <summary>
+    /// The direct children of a component that are of the given kind. Altium's .NET wrappers claim
+    /// every interface, so children must be told apart by object ID, never with "is"/"OfType".
+    /// </summary>
+    public static List<T> Children<T>(ISch_BasicContainer owner, TObjectId kind) where T : class =>
+        Children(owner).Where(c => c.GetState_ObjectId() == kind).Select(c => c as T).Where(c => c != null).ToList();
 
     /// <summary>Lists the direct children of a component.</summary>
     public static List<ISch_BasicContainer> Children(ISch_BasicContainer owner) {
@@ -165,27 +55,64 @@ namespace EasyEDA_Loader {
       return list;
     }
 
+    /// <summary>The pin names a template must have, upper case.</summary>
+    public static IEnumerable<string> TemplatePinNames(ISch_Component template) =>
+        Children<ISch_Pin>(template, TObjectId.ePin)
+            .Select(p => (p.GetState_Name() ?? "").Trim().ToUpperInvariant())
+            .Distinct();
+
+    /// <summary>
+    /// Checks that the template's pins are exactly the pins the assignment expects. Returns null
+    /// when they match, otherwise a message naming the difference.
+    /// </summary>
+    public static string CheckTemplatePins(ISch_Component template, PinAssignment assignment) {
+      var have = TemplatePinNames(template).ToHashSet();
+      var want = assignment.PinNames(1).ToHashSet();
+      for (int part = 2; part <= assignment.PartCount; ++part) {
+        want.UnionWith(assignment.PinNames(part));
+      }
+      if (have.SetEquals(want)) {
+        return null;
+      }
+      return $"template {template.GetState_LibReference()} has pins [{string.Join(", ", have.OrderBy(n => n))}] " +
+             $"but needs [{string.Join(", ", want.OrderBy(n => n))}]";
+    }
+
     /// <summary>
     /// Replaces the graphics and pins of <paramref name="target"/> with copies of the template's,
-    /// renumbers the pins with <paramref name="pinMap"/>, and copies the designator and comment
-    /// placement. Parameters and footprint links of the target are kept.
+    /// one copy per part, numbers each pin with its first pad, and copies the designator and
+    /// comment placement. Parameters and footprint links of the target are kept. Call
+    /// <see cref="PadMapping.Apply"/> afterwards to connect pins that own several pads.
     /// </summary>
-    public static void Apply(ISch_Component template, ISch_Component target,
-                             Dictionary<string, string> pinMap) {
-      foreach (var child in Children(target).Where(c => GraphicKinds.Contains(c.GetState_ObjectId()))) {
-        target.RemoveSchObject(child);
+    public static void Apply(ISch_Component template, ISch_Component target, PinAssignment assignment) {
+      string problem = CheckTemplatePins(template, assignment);
+      if (problem != null) {
+        throw new InvalidOperationException(problem);
+      }
+      ClearGraphics(target);
+      // Only multi-channel parts (dual MOSFETs) get extra parts: A, B, ...
+      if (assignment.PartCount > 1 && target.GetState_PartCountNoPart0() < assignment.PartCount) {
+        target.SetState_PartCountNoPart0(assignment.PartCount);
       }
 
-      foreach (var child in Children(template)) {
-        var kind = child.GetState_ObjectId();
-        if (!GraphicKinds.Contains(kind)) {
-          continue;
-        }
-        if (kind == TObjectId.ePin && child is ISch_Pin pin) {
-          // Altium does not expose pin properties on replicated pins, so pins are rebuilt from
-          // the template's pin instead of copied.
-          target.AddSchObject(ClonePin(pin, pinMap));
-        } else if (child.Replicate() is ISch_BasicContainer copy) {
+      var source = Children(template).Where(c => GraphicKinds.Contains(c.GetState_ObjectId()) &&
+                                                 ((ISch_GraphicalObject)c).GetState_OwnerPartId() <= 1)
+                                     .ToList();
+      for (int part = 1; part <= assignment.PartCount; ++part) {
+        foreach (var child in source) {
+          ISch_GraphicalObject copy;
+          if (child.GetState_ObjectId() == TObjectId.ePin) {
+            var pin = (ISch_Pin)child;
+            // Altium does not expose pin properties on replicated pins, so pins are rebuilt.
+            var pads = assignment.PadsFor(part, pin.GetState_Name());
+            copy = ClonePin(pin, pads[0]);
+          } else {
+            copy = child.Replicate() as ISch_GraphicalObject;
+          }
+          if (copy == null) {
+            continue;
+          }
+          copy.SetState_OwnerPartId(part);
           target.AddSchObject(copy);
         }
       }
@@ -196,28 +123,27 @@ namespace EasyEDA_Loader {
       target.GraphicallyInvalidate();
     }
 
-    private static ISch_Pin ClonePin(ISch_Pin source, Dictionary<string, string> pinMap) {
+    /// <summary>Removes every pin and drawing primitive, keeping parameters and models.</summary>
+    public static void ClearGraphics(ISch_Component component) {
+      foreach (var child in Children(component).Where(c => GraphicKinds.Contains(c.GetState_ObjectId()))) {
+        component.RemoveSchObject(child);
+      }
+    }
+
+    /// <summary>A new pin with the same geometry and settings as <paramref name="source"/>.</summary>
+    public static ISch_Pin ClonePin(ISch_Pin source, string designator) {
       var pin = AltiumApi.GlobalVars.SCHServer.SchObjectFactory(TObjectId.ePin,
           TObjectCreationMode.eCreate_Default) as ISch_Pin;
       if (pin == null) {
         throw new InvalidOperationException("Altium could not create a pin.");
-      }
-      string name = source.GetState_Name() ?? "";
-      string designator = source.GetState_Designator();
-      if (pinMap != null) {
-        string key = pinMap.Keys.FirstOrDefault(
-            k => string.Equals(k, name.Trim(), StringComparison.OrdinalIgnoreCase));
-        if (key != null) {
-          designator = pinMap[key];
-        }
       }
       pin.SetState_OwnerPartId(source.GetState_OwnerPartId());
       pin.SetState_OwnerPartDisplayMode(source.GetState_OwnerPartDisplayMode());
       pin.SetState_Location(source.GetState_Location());
       pin.SetState_Orientation(source.GetState_Orientation());
       pin.SetState_PinLength(source.GetState_PinLength());
-      pin.SetState_Name(name);
-      pin.SetState_Designator(designator);
+      pin.SetState_Name(source.GetState_Name() ?? "");
+      pin.SetState_Designator(designator ?? source.GetState_Designator());
       pin.SetState_Electrical(source.GetState_Electrical());
       pin.SetState_ShowName(source.GetState_ShowName());
       pin.SetState_ShowDesignator(source.GetState_ShowDesignator());
@@ -245,12 +171,11 @@ namespace EasyEDA_Loader {
     /// <summary>Adds any missing _TEMPLATE_ components to the library. Returns how many were added.</summary>
     public static int EnsureTemplates(ISch_Lib lib) {
       int added = 0;
-      foreach (var kind in PartClassifier.TemplatedKinds) {
-        string name = PartClassifier.TemplateNameFor(kind);
-        if (lib.GetState_SchComponentByLibRef(name) != null) {
+      foreach (var t in PartClassifier.Templates) {
+        if (lib.GetState_SchComponentByLibRef(t.Name) != null) {
           continue;
         }
-        var component = CreateDefaultTemplate(kind, name);
+        var component = CreateDefaultTemplate(t.Kind, t.Variant, t.Name);
         if (component != null) {
           lib.AddSchComponent(component);
           added++;
@@ -259,17 +184,25 @@ namespace EasyEDA_Loader {
       return added;
     }
 
-    private static ISch_Component CreateDefaultTemplate(PartKind kind, string name) {
+    private static ISch_Component CreateDefaultTemplate(PartKind kind, string variant, string name) {
       string designator = kind switch {
         PartKind.Resistor => "R?",
         PartKind.Capacitor or PartKind.CapacitorPolarized => "C?",
         PartKind.Inductor => "L?",
         PartKind.FerriteBead => "FB?",
         PartKind.Led => "LED?",
+        PartKind.Mosfet => "Q?",
         _ => "D?",
       };
-      var c = EESCH.CreateComponent(name, $"Symbol template for {kind}. Edit the graphics, pins and " +
-                                          "text positions; keep the pin names.", designator);
+      string pins = kind switch {
+        PartKind.CapacitorPolarized => "+ and -",
+        PartKind.Mosfet => "G, D and S",
+        PartKind.Resistor or PartKind.Capacitor or PartKind.Inductor or PartKind.FerriteBead => "1 and 2",
+        _ => "A and K",
+      };
+      var c = EESCH.CreateComponent(name, $"Symbol template for {(variant != null ? variant + "-channel " : "")}{kind}. " +
+                                          $"Edit the graphics and text positions freely; keep the pins named {pins}.",
+                                    designator);
       if (c == null) {
         return null;
       }
@@ -307,6 +240,10 @@ namespace EasyEDA_Loader {
             d.Arc(125 + 50 * i, 0, 25, 0, 180, TSize.eSmall);
           }
           break;
+        case PartKind.Mosfet:
+          DrawMosfet(d, nChannel: variant != "P");
+          d.PlaceDesignatorAndComment(420, 60, 420, -40);
+          return c;
         default:
           // Diode family: anode on the left, cathode on the right.
           d.Pin("A", 150, 0, TRotationBy90.eRotate180, 150, designator: "1");
@@ -330,6 +267,41 @@ namespace EasyEDA_Loader {
 
       d.PlaceDesignatorAndComment(150, 70, 150, -120);
       return c;
+    }
+
+    /// <summary>
+    /// Enhancement MOSFET with body diode. Gate on the left, drain at the top and source at the
+    /// bottom; pin ends sit on the 100 mil grid at (0,0), (300,200) and (300,-200).
+    /// </summary>
+    private static void DrawMosfet(SymbolDraw d, bool nChannel) {
+      d.Pin("G", 140, 0, TRotationBy90.eRotate180, 140);
+      d.Pin("D", 300, 100, TRotationBy90.eRotate90, 100);
+      d.Pin("S", 300, -100, TRotationBy90.eRotate270, 100);
+      d.Line(140, -60, 140, 60, TSize.eSmall);                 // gate plate
+      d.Line(170, 40, 170, 80, TSize.eSmall);                  // channel: drain segment
+      d.Line(170, -20, 170, 20, TSize.eSmall);                 //          body segment
+      d.Line(170, -80, 170, -40, TSize.eSmall);                //          source segment
+      d.Line(170, 60, 300, 60, TSize.eSmall);                  // drain
+      d.Line(300, 60, 300, 100, TSize.eSmall);
+      d.Line(170, -60, 300, -60, TSize.eSmall);                // source
+      d.Line(300, -60, 300, -100, TSize.eSmall);
+      d.Line(170, 0, 300, 0, TSize.eSmall);                    // body tied to source
+      d.Line(300, 0, 300, -60, TSize.eSmall);
+      if (nChannel) {
+        d.Triangle(175, 0, 215, 18, 215, -18);                 // arrow into the channel
+      } else {
+        d.Triangle(255, 0, 215, 18, 215, -18);                 // arrow out of the channel
+      }
+      d.Line(300, 60, 360, 60, TSize.eSmall);                  // body diode
+      d.Line(360, 60, 360, -60, TSize.eSmall);
+      d.Line(360, -60, 300, -60, TSize.eSmall);
+      if (nChannel) {
+        d.Triangle(340, -15, 380, -15, 360, 15);               // cathode towards the drain
+        d.Line(340, 15, 380, 15, TSize.eSmall);
+      } else {
+        d.Triangle(340, 15, 380, 15, 360, -15);                // cathode towards the source
+        d.Line(340, -15, 380, -15, TSize.eSmall);
+      }
     }
 
     /// <summary>Small drawing helper for template graphics. Coordinates are in mils.</summary>
